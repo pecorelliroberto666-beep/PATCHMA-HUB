@@ -1,0 +1,2267 @@
+--[[
+FurryMurder v67 by noctalia lol haha im anti-furry crazy right
+Keybinds:
+	5   execution
+	6   pick it up
+	7   arm?
+	8   grab knife
+	9   aura farm
+]]
+
+-- basic settings cus jab rate limit nd shit
+local CONFIG = {
+	HatsPerCommand = 10,
+	HatDelay = 6,
+	AfterHats = 2,
+	NetDelay = 1,
+	HideDepth = 30,
+	RunSpeed = 30,
+	Sounds = true,
+	Keys = {
+		[Enum.KeyCode.Five] = 1,
+		[Enum.KeyCode.Six] = 2,
+		[Enum.KeyCode.Seven] = 3,
+		[Enum.KeyCode.Eight] = 4,
+		[Enum.KeyCode.Nine] = 5,
+	},
+}
+
+local HATS = {
+	{name = "gun", id = 12215889472, mesh = "12215609534"},
+	{name = "knife", id = 14967839572, mesh = "14872764280"},
+	{name = "bullet", id = 130803180904147, mesh = "126101391331705"},
+	{name = "rock", id = 17831980515, mesh = "17831942277"},
+
+	{name = "torso", id = 92497719448598, mesh = "115787693776037"},
+	{name = "head", id = 12333387301, mesh = "12331738319"},
+	{name = "hair", id = 94255512142526, mesh = "111701102736715"},
+	{name = "tail", id = 13521847144, mesh = "13521660650"},
+	-- paws use the same mesh for some reason? bullshit
+	{name = "extra1", id = 18368797436, mesh = "18311543186", attachment = "LeftShoulderAttachment"},
+	{name = "extra2", id = 18368589287, mesh = "18311543186", attachment = "RightShoulderAttachment"},
+	{name = "extra3", id = 129475447871941, mesh = "124568312108585"},
+	{name = "limb", id = 82942681251131, mesh = "139733645770094", count = 4},
+
+	{name = "blood", id = 18851149506, mesh = "18819154281", count = 5},
+}
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterGui = game:GetService("StarterGui")
+local SoundService = game:GetService("SoundService")
+
+local me = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+if env.FightAnimationStop then
+	pcall(env.FightAnimationStop)
+end
+
+local V3, CF = Vector3.new, CFrame.new
+local rad, sin, cos, exp, abs = math.rad, math.sin, math.cos, math.exp, math.abs
+local clamp, noise, pi = math.clamp, math.noise, math.pi
+local UP = Vector3.yAxis
+
+local alive = true
+local cleanups = {}
+local function maid(item)
+	table.insert(cleanups, item)
+	return item
+end
+
+local function command(text)
+	local remote = ReplicatedStorage:WaitForChild("01_server", 10)
+	if remote then
+		remote:FireServer("cmd", text)
+	end
+end
+
+local function respawn(place)
+	if os.clock() - (env.FightAnimationRespawn or -10) < 4 then return end
+	env.FightAnimationRespawn = os.clock()
+	local old = me.Character
+	command("-rs")
+	if not place then return end
+	task.spawn(function()
+		local started, new, since = os.clock(), nil, nil
+		while os.clock() - started < 12 do
+			local character = me.Character
+			local root = character and character ~= old and character:FindFirstChild("HumanoidRootPart")
+			if root then
+				if new ~= character then new, since = character, os.clock() end
+				if os.clock() - since > 1 then return end
+				if (root.Position - place.Position).Magnitude > 4 then
+					root.CFrame = place
+					root.AssemblyLinearVelocity = Vector3.zero
+				end
+			end
+			task.wait()
+		end
+	end)
+end
+
+local function notify(text)
+	print("[FightAnimation] " .. text)
+	pcall(StarterGui.SetCore, StarterGui, "SendNotification", {Title = "Fight Animation", Text = text, Duration = 4})
+end
+
+local function RX(d) return CFrame.Angles(rad(d), 0, 0) end
+local function RY(d) return CFrame.Angles(0, rad(d), 0) end
+local function RZ(d) return CFrame.Angles(0, 0, rad(d)) end
+local function mix(a, b, u) return a + (b - a) * u end
+
+local function arc(a, b)
+	local d = clamp(a:Dot(b), -1, 1)
+	if d > 0.99999 then
+		return CFrame.identity
+	elseif d < -0.99999 then
+		return CFrame.Angles(pi, 0, 0)
+	end
+	return CFrame.fromAxisAngle(a:Cross(b).Unit, math.acos(d))
+end
+
+local L = function(u) return u end
+local I = function(u) return u * u end
+local IC = function(u) return u * u * u end
+local O = function(u) return 1 - (1 - u) ^ 2 end
+local OC = function(u) return 1 - (1 - u) ^ 4 end
+local IO = function(u) return 0.5 - 0.5 * cos(pi * u) end
+local OB = function(u)
+	local c = 1.7
+	return 1 + (c + 1) * (u - 1) ^ 3 + c * (u - 1) ^ 2
+end
+
+local function kick(t, t0, decay)
+	local d = t - t0
+	if d <= 0 then return 0 end
+	return math.min(d / 0.035, 1) * exp(-d * (decay or 8))
+end
+
+local function window(t, from, to, soft)
+	soft = soft or 0.15
+	return clamp((t - from) / soft, 0, 1) * clamp((to - t) / soft, 0, 1)
+end
+
+local JOINT = {
+	ra = {pivot = V3(1.5, 0.5, 0), rest = 0.5, len = 1.5, side = 1},
+	la = {pivot = V3(-1.5, 0.5, 0), rest = 0.5, len = 1.5, side = -1},
+	rl = {pivot = V3(0.5, -1, 0), rest = 1, len = 2, side = 1},
+	ll = {pivot = V3(-0.5, -1, 0), rest = 1, len = 2, side = -1},
+}
+local LIMBS = {"ra", "la", "rl", "ll"}
+
+-- i forgot how thisd works :(
+local function FK(p, o, tw, s) return {kind = "fk", p = p or 0, o = o or 0, tw = tw or 0, s = s or 0} end
+
+local function IK(fn, tw, max) return {kind = "ik", fn = fn, tw = tw or 0, max = max or 0.5} end
+
+local function AIM(fn, tw) return {kind = "aim", fn = fn, tw = tw or 0} end
+
+local function PL(x, z, y) return {kind = "plant", pos = V3(x, y or 0, z)} end
+
+local function solve(torso, joint, target, tw, min, max)
+	local v = torso:PointToObjectSpace(target) - joint.pivot
+	local dist = v.Magnitude
+	local rot = CFrame.identity
+	if dist > 1e-3 then
+		local d = v.Unit
+		if joint.rest == 0.5 then
+			rot = CFrame.Angles(math.atan2(-d.Z, -d.Y), 0, 0) * CFrame.Angles(0, 0, math.asin(clamp(d.X, -1, 1)))
+		else
+			rot = arc(-UP, d)
+		end
+	end
+	if tw ~= 0 then rot *= RY(tw) end
+	return rot, clamp(dist - joint.len, min, max)
+end
+
+local function limbValue(ctx, torso, joint, spec)
+	if spec.kind == "fk" then
+		return RX(spec.p) * RZ(spec.o * joint.side) * RY(spec.tw * joint.side), spec.s
+	elseif spec.kind == "plant" then
+		return solve(torso, joint, spec.pos, 0, -0.95, 0.3)
+	elseif spec.kind == "aim" then
+		return solve(torso, joint, spec.fn(ctx), spec.tw, 0, 0)
+	end
+	return solve(torso, joint, spec.fn(ctx), spec.tw, -0.35, spec.max)
+end
+
+local function limbCF(torso, joint, rot, stretch)
+	return torso * CF(joint.pivot) * rot * CF(0, -joint.rest - stretch, 0)
+end
+
+local ROOT_FIELDS = {"x", "y", "z", "yaw", "pitch", "roll", "hy", "hz"}
+local function torsoCF(r)
+	return CF(r.x, r.y, r.z) * RY(r.yaw) * CF(0, r.hy, r.hz) * RX(r.pitch) * RZ(r.roll) * CF(0, -r.hy, -r.hz)
+end
+local function headCF(torso, h)
+	return torso * CF(0, 1, 0) * RY(h.yaw) * RX(h.pitch) * RZ(h.roll) * CF(0, 0.5, 0)
+end
+
+local function fill(track, defaults)
+	local last = defaults
+	for _, key in track do
+		local value = key[4]
+		for name, number in last do
+			if value[name] == nil and name ~= "arc" then value[name] = number end
+		end
+		last = value
+	end
+	return track
+end
+
+local function locate(track, t)
+	local index = 1
+	for i = 2, #track do
+		local key = track[i]
+		if t < math.max(key[1] - key[2], track[i - 1][1]) then break end
+		index = i
+	end
+	local key, before = track[index], track[index - 1]
+	if not before then return key, key, 1, 1 end
+	local from = math.max(key[1] - key[2], before[1])
+	local u = key[1] > from and clamp((t - from) / (key[1] - from), 0, 1) or 1
+	return before, key, key[3](u), u
+end
+
+local function sampleNumbers(track, t, fields)
+	local a, b, e, u = locate(track, t)
+	local out = {}
+	for _, name in fields do out[name] = mix(a[4][name], b[4][name], e) end
+	if b[4].arc then out.y += b[4].arc * 4 * u * (1 - u) end
+	return out
+end
+
+local HEAD_FIELDS = {"pitch", "yaw", "roll"}
+local ROOT_DEFAULT = {x = 0, y = 3, z = 0, yaw = 0, pitch = 0, roll = 0, hy = 0, hz = 0}
+local HEAD_DEFAULT = {pitch = 0, yaw = 0, roll = 0}
+
+local POINT = {
+	HatAttachment = {"head", CF(0, 0.6, 0)},
+	HairAttachment = {"head", CF(0, 0.6, 0)},
+	FaceFrontAttachment = {"head", CF(0, 0, -0.6)},
+	FaceCenterAttachment = {"head", CF()},
+	NeckAttachment = {"torso", CF(0, 1, 0)},
+	BodyFrontAttachment = {"torso", CF(0, 0, -0.5)},
+	BodyBackAttachment = {"torso", CF(0, 0, 0.5)},
+	WaistFrontAttachment = {"torso", CF(0, -1, -0.5)},
+	WaistCenterAttachment = {"torso", CF(0, -1, 0)},
+	WaistBackAttachment = {"torso", CF(0, -1, 0.5)},
+	RightCollarAttachment = {"torso", CF(1, 1, 0)},
+	LeftCollarAttachment = {"torso", CF(-1, 1, 0)},
+	RightShoulderAttachment = {"ra", CF(0, 1, 0)},
+	LeftShoulderAttachment = {"la", CF(0, 1, 0)},
+	RightGripAttachment = {"ra", CF(0, -1, 0)},
+	LeftGripAttachment = {"la", CF(0, -1, 0)},
+	RightFootAttachment = {"rl", CF(0, -1, 0)},
+	LeftFootAttachment = {"ll", CF(0, -1, 0)},
+}
+
+local WORN = {
+	gun = {"torso", CF(0, -1, 0) * CF(-1.20291436, 0.018576622, 0.02, 0.9993909, 0.0348993912, 0, -0.0348993912, 0.9993909, 0, 0, 0, 1):Inverse()},
+	knife = {"torso", CF(0, -1, 0) * CF(-0.098236, 0.132172, -1.117233, 0, -0.258819073, 0.965925932, 0, 0.965925932, 0.258819073, -1, 0, 0):Inverse()},
+	head = {"head", CF(0, 0.6, 0) * CF(0.000345, 0.225361, -0.028412):Inverse()},
+	hair = {"head", CF(0, 0.6, 0) * CF(0, 1.057022, 0.276868, -1, 0, 0, 0, 1, 0, 0, 0, -1):Inverse()},
+	tail = {"torso", CF(0, -1, 0) * CF(1.798885, 0.258342, 0.327286, 0, 0, -1, 0, 1, 0, 1, 0, 0):Inverse()},
+	extra1 = {"torso", CF()},
+	extra2 = {"torso", CF()},
+	extra3 = {"torso", CF()},
+}
+
+local GUN_GRIP = CFrame.fromMatrix(V3(0, 0.55, -0.25), V3(1, 0, 0), V3(0, -0.8, -0.6), V3(0, 0.6, -0.8))
+local GUN_MUZZLE = V3(0, -0.52, 0.53)
+local GUN_TRIGGER = GUN_GRIP:PointToObjectSpace(V3(0, 0.33, -0.19))
+local KNIFE_GRIP = CFrame.fromMatrix(V3(-0.85, 0, 0), V3(0, 0, 1), V3(0, 1, 0), V3(-1, 0, 0))
+local BULLET_TIP = CFrame.fromMatrix(V3(0, 0, 0), V3(0, 0, -1), V3(0, 1, 0), V3(1, 0, 0))
+local LIMB_ROT = RZ(90)
+local GUN_IN_ARM = CFrame.fromMatrix(V3(0, -1.08, -0.22), V3(1, 0, 0), V3(0, 0, -1), V3(0, 1, 0))
+local KNIFE_IN_ARM = CF(0, -0.95, -0.1)
+
+local SOUND = {
+	shot = {"Rocket shot.wav", 0.7, 2.6, 0.35},
+	draw = {"unsheath.wav", 0.35, 1.25},
+	swing = {"swordlunge.wav", 0.35, 1.2},
+	slash = {"swordslash.wav", 0.5, 0.95},
+	hit = {"hit.wav", 0.6, 0.9},
+	punch = {"hit.wav", 0.7, 0.65},
+	snap = {"snap.mp3", 0.8, 0.85},
+	splat = {"splat.wav", 0.6, 1},
+	fall = {"collide.wav", 0.7, 0.7},
+	tick = {"flashbulb.wav", 0.25, 1.6},
+	slow = {"bass.wav", 0.6, 0.6},
+}
+local function play(name)
+	local data = SOUND[name]
+	if not (CONFIG.Sounds and data) then return end
+	local sound = Instance.new("Sound")
+	sound.SoundId = "rbxasset://sounds/" .. data[1]
+	sound.Volume = data[2]
+	sound.PlaybackSpeed = data[3]
+	sound.Parent = SoundService
+	sound:Play()
+	task.delay(data[4] or 2.5, function() sound:Destroy() end)
+end
+
+local function at(rig, part, x, y, z)
+	local offset = V3(x or 0, y or 0, z or 0)
+	return function(c) return c.part(rig, part) * offset end
+end
+local function spot(x, y, z)
+	local p = V3(x, y, z)
+	return function() return p end
+end
+local function worn(name) return function(c) return c.worn(name) end end
+local function gripOf(name, frame)
+	return function(c) return (c.worn(name) * frame).Position end
+end
+local gunGrip, knifeGrip = gripOf("gun", GUN_GRIP), gripOf("knife", KNIFE_GRIP)
+
+local function gunHeld(spinAt, spinTime, turns)
+	return function(c)
+		local hold = c.part("m", "ra") * GUN_IN_ARM
+		if spinAt then
+			local u = IO(clamp((c.t - spinAt) / spinTime, 0, 1))
+			hold *= CF(GUN_TRIGGER) * RX(-360 * turns * u) * CF(-GUN_TRIGGER)
+		end
+		return hold * GUN_GRIP:Inverse()
+	end
+end
+local function knifeHeld(offset)
+	local rel = KNIFE_IN_ARM * (offset or CFrame.identity) * KNIFE_GRIP:Inverse()
+	return function(c) return c.part("m", "ra") * rel end
+end
+local function inGun(c) return c.prop("gun") * CF(0, 0.02, 0.02) * GUN_GRIP.Rotation * BULLET_TIP:Inverse() end
+local function hidden() return nil end
+
+local function pointed(from, to) -- a bullet at "from" looking at "to"
+	return CFrame.lookAt(from, to, abs((to - from).Unit.Y) > 0.98 and Vector3.xAxis or UP) * BULLET_TIP:Inverse()
+end
+-- fly from the muzzle through "target", "past" studs further
+local function shot(time, target, past)
+	local from, hit
+	return function(c, u)
+		from = from or c.prop("gun") * GUN_MUZZLE
+		local goal = hit or target(c)
+		local direction = (goal - from).Unit
+		local s = u / time
+		if s > 1 then
+			hit = goal -- the head moves away now, the bullet keeps its line
+			local extra = (s - 1) * (goal - from).Magnitude
+			if extra > (past or 0) then return nil end
+			return pointed(goal + direction * extra, goal + direction * (extra + 1))
+		end
+		return pointed(from:Lerp(goal, s), goal + direction * 0.01)
+	end
+end
+-- throw something: "from" is read once, the target is followed
+local function flight(time, from, to, height, spin)
+	local start
+	return function(c, u)
+		start = start or from(c)
+		local s = clamp(u / time, 0, 1)
+		local goal = to(c)
+		local position = start.Position:Lerp(goal, s) + UP * ((height or 0) * 4 * s * (1 - s))
+		return CF(position) * CFrame.Angles(rad(spin and spin.X * s or 0), rad(spin and spin.Y * s or 0), rad(spin and spin.Z * s or 0)) * start.Rotation
+	end
+end
+-- bounce away from where it is and stay on the floor. hops = {{time, x, y, z, height, spin}}
+local function tumble(from, hops)
+	local start
+	return function(c, u)
+		start = start or from(c)
+		local last, spin = start.Position, 0
+		for i, hop in hops do
+			local goal = V3(hop[2], hop[3], hop[4])
+			if u < hop[1] or i == #hops then
+				local s = clamp(u / hop[1], 0, 1)
+				return CF(last:Lerp(goal, s) + UP * (hop[5] * 4 * s * (1 - s))) * RY(spin + hop[6] * s) * RX(spin * 0.7 + hop[6] * 0.7 * s) * start.Rotation
+			end
+			u -= hop[1]
+			last, spin = goal, spin + hop[6]
+		end
+	end
+end
+
+local function pool(x, z, turn, y) -- blood on the floor
+	local cframe = CF(x, y or 0.03, z) * RX(90) * RZ(turn or 0)
+	return function() return cframe end
+end
+-- blood under the head, pushed out to one side: right below it the head and hair would cover all of it
+local function headPool(turn, side)
+	local cframe
+	return function(c)
+		if not cframe then
+			local head, torso = c.part("f", "head"), c.part("f", "torso")
+			local out = (torso.UpVector * V3(1, 0, 1)).Unit
+			local p = head.Position + out * 1.3 + out:Cross(UP) * side
+			cframe = CF(p.X, 0.03, p.Z) * RX(90) * RZ(turn)
+		end
+		return cframe
+	end
+end
+local function chestBlood(c) return c.part("f", "torso") * CF(0, 0.22, -0.485) * RX(-7) * RZ(20) end
+
+local function steps(track, list) -- {time, x, z, duration, lift}
+	for _, s in list do
+		table.insert(track, {s[1], s[4] or 0.24, IO, PL(s[2], s[3]), lift = s[5] or 0.35})
+	end
+	return track
+end
+local function joinTracks(...)
+	local out = {}
+	for _, track in {...} do
+		for _, key in track do table.insert(out, key) end
+	end
+	return out
+end
+
+local STAND_ARM = function() return {0, 0, L, FK(0, 3)} end
+
+---------------------------------------------------------------- the five scenes
+-- scene space: you start at 0, 0 looking at -Z. x = right. the floor is y 0, a standing torso is y 3
+-- m = you, f = the fake player (starts turned around, yaw 180)
+local SCENES = {}
+
+SCENES[1] = function()
+	local T1 = 1.85 -- 1.3s after the gun is up
+	local LOOK = T1 + 0.9
+	local T2 = LOOK + 0.4
+	local LAND = T2 + 0.62
+	local chest, face = at("f", "torso", 0, 0.2, -0.5), at("f", "head", 0, 0.25, -0.6)
+	return {
+		length = LAND + 3,
+		m = {
+			root = {
+				{0, 0, L, {}},
+				{0.2, 0.2, IO, {y = 2.84, yaw = -12, roll = -3}},
+				{0.55, 0.3, OB, {y = 2.86, yaw = 30, pitch = -4, roll = 0, z = -0.15}},
+				{T2 + 0.95, 0.5, IO, {y = 2.95, yaw = 8, pitch = 0}},
+				{T2 + 2.4, 0.3, IO, {y = 2.9, yaw = -8, roll = -2}},
+				{T2 + 2.85, 0.35, IO, {y = 3, yaw = 0, roll = 0, z = 0}},
+			},
+			head = {
+				{0, 0, L, {}},
+				{0.2, 0.18, IO, {pitch = -10, yaw = 6}},
+				{0.5, 0.25, O, {pitch = -1, yaw = -28, roll = -7}},
+				{T2 + 1, 0.5, IO, {pitch = -14, yaw = -8, roll = 5}},
+				{T2 + 2.4, 0.25, IO, {pitch = -10, yaw = 4, roll = 0}},
+				{T2 + 2.9, 0.4, IO, {pitch = 0, yaw = 0}},
+			},
+			ra = {
+				STAND_ARM(),
+				{0.22, 0.17, IO, IK(gunGrip)},
+				{0.55, 0.29, OB, AIM(chest)},
+				{T2 - 0.12, 0.3, IO, AIM(face)},
+				{T2 + 1.1, 0.4, IO, FK(28, 5)},
+				{T2 + 2.4, 0.3, IO, IK(gunGrip)},
+				{T2 + 2.85, 0.35, IO, FK(0, 3)},
+			},
+			la = {
+				STAND_ARM(),
+				{0.25, 0.22, IO, FK(12, 8)},
+				{0.6, 0.3, OB, FK(-24, 14)},
+				{T2 + 1.1, 0.5, IO, FK(-3, 6)},
+				{T2 + 2.85, 0.4, IO, FK(0, 3)},
+			},
+			rl = {{0, 0, L, PL(0.5, 0)}, {0.48, 0.24, IO, PL(0.55, -0.65), lift = 0.3}, {T2 + 2.8, 0.3, IO, PL(0.5, 0), lift = 0.3}},
+			ll = {{0, 0, L, PL(-0.5, 0)}, {0.56, 0.2, IO, PL(-0.65, 0.55), lift = 0.25}, {T2 + 2.6, 0.25, IO, PL(-0.5, 0), lift = 0.3}},
+		},
+		f = {
+			root = {
+				{0, 0, L, {z = -6.5, yaw = 180}},
+				{0.34, 0.16, O, {y = 2.86, pitch = 7, z = -6.62}},
+				{T1 + 0.05, 1.4, L, {z = -8.35, y = 2.9, pitch = 4}},
+				{T1 + 0.13, 0.08, O, {z = -8.8, y = 2.78, pitch = -20, roll = 5}},
+				{T1 + 0.42, 0.29, IO, {z = -9.05, y = 2.55, pitch = -34, roll = -5}},
+				{LOOK, 0.4, IO, {y = 2.6, pitch = -31, roll = -2}},
+				{LOOK + 0.32, 0.32, IO, {y = 2.8, pitch = -10, roll = 1}},
+				{T2 + 0.14, 0.08, O, {pitch = 12, y = 2.95, roll = 0, z = -9.15, hy = -1, hz = 0.2}},
+				{LAND, 0.48, I, {pitch = 90, y = 3, hy = -3, hz = 0.5}},
+				{LAND + 0.09, 0.09, O, {pitch = 83}},
+				{LAND + 0.2, 0.11, I, {pitch = 90}},
+			},
+			head = {
+				{0, 0, L, {}},
+				{0.3, 0.12, O, {pitch = -12}},
+				{0.5, 0.2, IO, {pitch = 4}},
+				{T1 + 0.05, 0.2, L, {pitch = 0}},
+				{T1 + 0.12, 0.07, O, {pitch = -40, roll = 8}},
+				{T1 + 0.5, 0.3, IO, {pitch = -32, roll = -6}},
+				{LOOK, 0.3, IO, {pitch = -36, roll = 0}},
+				{LOOK + 0.32, 0.32, IO, {pitch = 16, roll = 7}},
+				{T2 + 0.1, 0.05, O, {pitch = 62, yaw = 12, roll = 0}},
+				{T2 + 0.5, 0.35, IO, {pitch = 26, yaw = 6}},
+				{LAND + 0.06, 0.09, O, {pitch = -14, yaw = 10}},
+				{LAND + 0.45, 0.35, IO, {pitch = -2, yaw = 34, roll = 6}},
+			},
+			ra = {
+				STAND_ARM(),
+				{0.46, 0.2, OB, FK(88, -4)},
+				{T1 + 0.05, 1.2, L, FK(94, -6)},
+				{T1 + 0.17, 0.12, O, IK(at("f", "torso", 0.05, 0.12, -0.95))},
+				{T2 + 0.08, 0.1, L, IK(at("f", "torso", 0.05, 0.12, -0.95))},
+				{T2 + 0.36, 0.26, O, FK(118, 24)},
+				{LAND + 0.05, 0.22, I, FK(6, 62)},
+				{LAND + 0.17, 0.12, O, FK(22, 58)},
+				{LAND + 0.3, 0.13, I, FK(0, 60)},
+			},
+			la = {
+				STAND_ARM(),
+				{0.5, 0.22, OB, FK(82, -4)},
+				{T1 + 0.05, 1.2, L, FK(90, -2)},
+				{T1 + 0.17, 0.11, O, FK(-22, 34)},
+				{T1 + 0.6, 0.4, IO, FK(26, 7)},
+				{LOOK + 0.34, 0.3, IO, FK(62, 2)},
+				{T2 + 0.08, 0.05, L, FK(62, 2)},
+				{T2 + 0.34, 0.24, O, FK(140, 18)},
+				{LAND + 0.03, 0.24, I, FK(160, 40)},
+				{LAND + 0.16, 0.13, O, FK(148, 38)},
+				{LAND + 0.28, 0.12, I, FK(180, 42)},
+			},
+			rl = joinTracks(steps({{0, 0, L, PL(-0.5, -6.5)}}, {{1.08, -0.55, -7.5}, {1.62, -0.55, -8.35}, {T1 + 0.3, -0.7, -9.3, 0.2, 0.2}}), {
+				{T2 + 0.3, 0.16, O, FK(10, 3)}, {LAND, 0.3, IO, FK(26, 6)}, {LAND + 0.17, 0.15, I, FK(0, 9)},
+			}),
+			ll = joinTracks(steps({{0, 0, L, PL(0.5, -6.5)}}, {{0.8, 0.55, -7.15}, {1.36, 0.55, -7.95}, {T1 + 0.02, 0.55, -8.7}, {T1 + 0.5, 0.65, -9.0, 0.16, 0.15}}), {
+				{T2 + 0.34, 0.2, O, FK(16, 3)}, {LAND + 0.03, 0.3, IO, FK(38, 8)}, {LAND + 0.24, 0.2, I, FK(0, 13)},
+			}),
+		},
+		post = function(t, p)
+			local recoil = kick(t, T1, 9) + kick(t, T2, 7)
+			p.m.add.ra = RX(26 * recoil)
+			p.m.root.pitch += 5 * recoil
+			p.m.root.z += 0.12 * recoil
+			p.m.head.pitch += 4 * recoil
+			-- "no no no": head shake, hands that can't stay still
+			local beg = window(t, 0.45, T1 + 0.05, 0.12)
+			p.f.head.yaw += 30 * sin((t - 0.45) * 2 * pi * 1.75) * beg
+			p.f.root.yaw += 5 * sin((t - 0.55) * 2 * pi * 1.75) * beg
+			p.f.root.y += 0.05 * abs(sin((t - 0.55) * pi / 0.28)) * beg
+			p.f.add.ra = RX(7 * sin(t * 11) * beg) * RZ(5 * noise(t * 7, 1) * beg)
+			p.f.add.la = RX(-7 * sin(t * 11 + 0.6) * beg) * RZ(5 * noise(t * 7, 4) * beg)
+			-- in pain: shaking and heavy breathing
+			local hurt = window(t, T1 + 0.2, T2, 0.1)
+			p.f.root.pitch += (2.5 * sin(t * 9) + 1.5 * noise(t * 16, 8)) * hurt
+			p.f.root.roll += 2.5 * noise(t * 13, 2) * hurt
+			p.f.add.la = p.f.add.la * RX(5 * noise(t * 14, 5) * hurt)
+			-- last twitch
+			p.f.add.rl = RX(9 * window(t, LAND + 0.75, LAND + 1, 0.08))
+			p.f.add.ra = p.f.add.ra * RX(7 * window(t, LAND + 0.9, LAND + 1.1, 0.07))
+		end,
+		props = {
+			gun = {{0, 0, worn("gun")}, {0.23, 0.05, gunHeld(T2 + 1.15, 0.55, 2)}, {T2 + 2.4, 0.1, worn("gun")}},
+			bullet = {
+				{0, 0, hidden}, {0.24, 0, inGun},
+				{T1, 0, shot(0.055, chest)}, {T1 + 0.12, 0, inGun},
+				{T2, 0, shot(0.055, face, 6)}, {T2 + 0.4, 0, inGun}, {T2 + 2.4, 0, hidden},
+			},
+			blood1 = {{0, 0, hidden}, {T1 + 0.055, 0, chestBlood}},
+			blood2 = {{0, 0, hidden}, {LAND, 0, headPool(35, 0.75)}},
+		},
+		sounds = {
+			{0.22, "draw"}, {T1, "shot"}, {T1 + 0.05, "splat"}, {T2, "shot"}, {T2 + 0.05, "snap"},
+			{LAND, "fall"}, {LAND + 0.02, "splat"}, {T2 + 1.2, "swing"}, {T2 + 2.4, "tick"},
+		},
+		tail = {{0, 0, L, FK()}, {LAND, 0.4, IO, "flat"}},
+	}
+end
+
+SCENES[2] = function()
+	local GRAB, AIR = 0.44, 0.78
+	local THROW = AIR + 2
+	local LAND = THROW + 0.56
+	local FIRE = LAND + 1.75
+	local collar = at("f", "torso", 0, 0.62, -0.5)
+	local face = at("f", "head", 0, 0.25, -0.55)
+	return {
+		length = FIRE + 0.05 + 3,
+		m = {
+			root = {
+				{0, 0, L, {}},
+				{0.2, 0.2, I, {z = -0.8, pitch = -9, y = 2.88}},
+				{GRAB, 0.24, O, {z = -2.45, x = -0.25, pitch = -6, yaw = 46, y = 2.8}},
+				{AIR + 0.1, 0.34, IO, {pitch = 6, y = 3.04, yaw = 52}},
+				{THROW - 0.18, 0.24, IO, {pitch = 9, yaw = -4, z = -2.15, y = 2.78}},
+				{THROW + 0.05, 0.2, I, {pitch = -22, yaw = 40, z = -3, y = 2.76, x = 0}},
+				{THROW + 0.55, 0.42, IO, {pitch = -4, yaw = 12, y = 2.95}},
+				{LAND + 1.15, 1, L, {z = -7.1, yaw = 4}},
+				{LAND + 1.4, 0.3, O, {yaw = 26, pitch = -5, y = 2.88}},
+				{FIRE + 1, 0.5, IO, {yaw = 4, pitch = 0, y = 2.97}},
+				{FIRE + 2.8, 0.4, IO, {yaw = 0, y = 3}},
+			},
+			head = {
+				{0, 0, L, {}},
+				{GRAB, 0.2, O, {pitch = 4, yaw = -42}},
+				{AIR + 0.1, 0.3, IO, {pitch = 20, yaw = -48, roll = -4}},
+				{THROW - 0.15, 0.25, IO, {pitch = 8, yaw = 4, roll = 0}},
+				{THROW + 0.1, 0.2, O, {pitch = 14, yaw = -34}},
+				{LAND + 0.4, 0.4, IO, {pitch = -8, yaw = -8}},
+				{LAND + 1.4, 0.3, IO, {pitch = -14, yaw = -24, roll = -6}},
+				{FIRE + 1, 0.5, IO, {pitch = -16, yaw = 0, roll = 6}},
+				{FIRE + 2.8, 0.4, IO, {pitch = 0, roll = 0}},
+			},
+			ra = {
+				STAND_ARM(),
+				{0.2, 0.18, IO, FK(-28, 8)},
+				{GRAB, 0.2, O, IK(collar, 0, 0.6)},
+				{THROW, 0.1, L, IK(collar, 0, 0.6)},
+				{THROW + 0.14, 0.12, O, FK(84, -8, 0, 0.1)},
+				{THROW + 0.5, 0.35, IO, FK(18, 6)},
+				{LAND + 0.55, 0.22, IO, IK(gunGrip)},
+				{LAND + 1.05, 0.4, OB, AIM(face)},
+				{FIRE + 0.95, 0.45, IO, FK(26, 5)},
+				{FIRE + 2.35, 0.3, IO, IK(gunGrip)},
+				{FIRE + 2.8, 0.35, IO, FK(0, 3)},
+			},
+			la = {
+				STAND_ARM(),
+				{0.2, 0.18, IO, FK(24, 5)},
+				{GRAB + 0.1, 0.25, O, FK(-34, 18)},
+				{AIR + 0.35, 0.4, IO, FK(-46, 14, 0, -0.12)},
+				{THROW - 0.15, 0.25, IO, FK(30, 12)},
+				{THROW + 0.12, 0.2, O, FK(-52, 24)},
+				{THROW + 0.6, 0.45, IO, FK(-6, 7)},
+				{LAND + 1.4, 0.3, IO, FK(-22, 14)},
+				{FIRE + 1.1, 0.5, IO, FK(-2, 5)},
+				{FIRE + 2.8, 0.4, IO, FK(0, 3)},
+			},
+			rl = steps({{0, 0, L, PL(0.5, 0)}}, {{0.24, 0.5, -1.4, 0.22}, {GRAB + 0.12, 0.6, -2.9, 0.16, 0.2}, {THROW + 0.03, 0.55, -3.9, 0.18, 0.3},
+				{LAND + 0.72, 0.5, -5.1, 0.27}, {LAND + 1.22, 0.55, -7.5, 0.27}, {FIRE + 2.7, 0.5, -7.1}}),
+			ll = steps({{0, 0, L, PL(-0.5, 0)}}, {{GRAB, -0.6, -2.0, 0.24}, {THROW - 0.12, -0.7, -1.5, 0.2, 0.2},
+				{LAND + 0.47, -0.5, -3.9, 0.27}, {LAND + 0.97, -0.5, -6.2, 0.27}, {LAND + 1.4, -0.65, -6.4, 0.2, 0.2}, {FIRE + 2.5, -0.5, -7.1}}),
+		},
+		f = {
+			root = {
+				{0, 0, L, {z = -4.6, yaw = 180}},
+				{0.3, 0.2, O, {pitch = 5, z = -4.7, y = 2.92}},
+				{GRAB + 0.06, 0.08, O, {pitch = -6, z = -4.65}},
+				{AIR + 0.14, 0.38, OB, {y = 4.4, pitch = 8, z = -4.9}},
+				{THROW - 0.2, 0.3, IO, {y = 4.4, pitch = 1, z = -4.5}},
+				{THROW, 0.18, I, {y = 4.5, pitch = 16, z = -5.7}},
+				{LAND, 0.56, L, {y = 0.5, pitch = 93, z = -10.2, arc = 0.75}},
+				{LAND + 0.1, 0.1, O, {y = 0.95, pitch = 82, z = -10.7}},
+				{LAND + 0.22, 0.12, I, {y = 0.5, pitch = 90, z = -11.2}},
+				{LAND + 0.5, 0.28, O, {z = -11.7}},
+				{LAND + 1.05, 0.5, IO, {pitch = 66, y = 0.86}},
+				{FIRE + 0.05, 0.5, IO, {pitch = 62, y = 0.92, z = -11.9}},
+				{FIRE + 0.2, 0.15, I, {pitch = 90, y = 0.5}},
+				{FIRE + 0.28, 0.08, O, {pitch = 86, y = 0.58}},
+				{FIRE + 0.38, 0.1, I, {pitch = 90, y = 0.5}},
+			},
+			head = {
+				{0, 0, L, {}},
+				{0.25, 0.15, O, {pitch = 6, roll = 8}},
+				{GRAB + 0.08, 0.1, O, {pitch = 24, roll = 0}},
+				{AIR + 0.3, 0.3, IO, {pitch = -18}},
+				{THROW - 0.1, 0.2, IO, {pitch = -8}},
+				{THROW + 0.12, 0.12, O, {pitch = -40}},
+				{LAND + 0.05, 0.1, O, {pitch = 18, yaw = 0}},
+				{LAND + 0.35, 0.25, IO, {pitch = -4, yaw = -22}},
+				{LAND + 1.05, 0.4, IO, {pitch = -44, yaw = 0, roll = 5}},
+				{FIRE + 0.1, 0.05, O, {pitch = 38, yaw = 14, roll = 0}},
+				{FIRE + 0.5, 0.35, IO, {pitch = -2, yaw = -32, roll = -5}},
+			},
+			ra = {
+				STAND_ARM(),
+				{GRAB + 0.1, 0.1, O, FK(34, 30)},
+				{AIR, 0.26, OB, IK(at("m", "ra", 0.45, -0.62, -0.15))},
+				{THROW, 0.1, L, IK(at("m", "ra", 0.45, -0.62, -0.15))},
+				{THROW + 0.16, 0.16, O, FK(104, 14)},
+				{LAND + 0.04, 0.16, I, FK(150, 44)},
+				{LAND + 0.3, 0.2, IO, FK(180, 50)},
+				{LAND + 0.95, 0.45, IO, FK(-24, 34)},
+				{FIRE + 0.05, 0.1, L, FK(-24, 34)},
+				{FIRE + 0.32, 0.25, I, FK(0, 58)},
+			},
+			la = {
+				STAND_ARM(),
+				{GRAB + 0.1, 0.1, O, FK(28, 36)},
+				{AIR + 0.04, 0.28, OB, IK(at("m", "ra", -0.45, -0.3, -0.15))},
+				{THROW, 0.1, L, IK(at("m", "ra", -0.45, -0.3, -0.15))},
+				{THROW + 0.16, 0.16, O, FK(92, 20)},
+				{LAND + 0.05, 0.16, I, FK(20, 60)},
+				{LAND + 0.3, 0.2, IO, FK(0, 66)},
+				{LAND + 1.1, 0.4, OB, FK(66, 0)},
+				{FIRE + 0.05, 0.1, L, FK(66, 0)},
+				{FIRE + 0.24, 0.17, O, FK(120, 18)},
+				{FIRE + 0.5, 0.26, I, FK(176, 36)},
+			},
+			rl = {
+				{0, 0, L, PL(-0.5, -4.6)},
+				{GRAB + 0.2, 0.16, IO, FK(-10, 4)},
+				{THROW, 0.2, IO, FK(-14, 5)},
+				{THROW + 0.2, 0.2, O, FK(66, 4)},
+				{LAND + 0.06, 0.2, IO, FK(46, 6)},
+				{LAND + 0.3, 0.22, I, FK(0, 10)},
+				{LAND + 1, 0.4, IO, FK(26, 8, 0, -0.35)},
+				{FIRE + 0.36, 0.25, IO, FK(0, 12)},
+			},
+			ll = {
+				{0, 0, L, PL(0.5, -4.6)},
+				{GRAB + 0.24, 0.16, IO, FK(12, 4)},
+				{THROW, 0.2, IO, FK(-4, 5)},
+				{THROW + 0.22, 0.2, O, FK(80, 4)},
+				{LAND + 0.1, 0.2, IO, FK(60, 6)},
+				{LAND + 0.4, 0.25, I, FK(0, 8)},
+				{LAND + 1.15, 0.4, IO, FK(6, 10)},
+				{FIRE + 0.4, 0.25, IO, FK(0, 8)},
+			},
+		},
+		post = function(t, p)
+			local held = window(t, AIR, THROW - 0.2, 0.2)
+			-- struggling comes in bursts
+			local burst = held * (0.55 + 0.45 * sin(t * 4.2))
+			p.f.add.rl = RX(44 * sin(t * 13) * burst)
+			p.f.add.ll = RX(44 * sin(t * 13 + 2.6) * burst)
+			p.f.root.yaw += 9 * sin(t * 8.5) * burst
+			p.f.root.roll += 8 * sin(t * 6.8 + 1) * burst
+			p.f.root.y += 0.08 * noise(t * 7, 3) * held
+			p.f.head.yaw += 24 * sin(t * 8.5 + 0.8) * burst
+			p.f.head.pitch += 8 * noise(t * 6, 6) * held
+			p.m.root.roll += 2 * noise(t * 8, 1) * held
+			p.m.root.pitch += 2 * noise(t * 7, 9) * held
+			p.m.add.la = RX(4 * noise(t * 12, 2) * held)
+			-- walking up to them
+			local walk = window(t, LAND + 0.2, LAND + 1.2, 0.15)
+			p.m.root.y += 0.08 * abs(sin((t - LAND) * 2 * pi)) * walk
+			p.m.add.la = p.m.add.la * RX(18 * sin((t - LAND) * 2 * pi * 2) * walk)
+			-- "wait, wait"
+			local beg = window(t, LAND + 0.9, FIRE + 0.05, 0.15)
+			p.f.head.yaw += 15 * sin(t * 12) * beg
+			p.f.add.la = RX(8 * sin(t * 12 + 1) * beg) * RZ(8 * noise(t * 7, 4) * beg)
+			local recoil = kick(t, FIRE, 7)
+			p.m.add.ra = RX(26 * recoil)
+			p.m.root.pitch += 5 * recoil
+			p.m.root.z += 0.12 * recoil
+			p.f.add.rl = p.f.add.rl * RX(8 * window(t, FIRE + 0.9, FIRE + 1.12, 0.08))
+		end,
+		props = {
+			gun = {{0, 0, worn("gun")}, {LAND + 0.56, 0.05, gunHeld(LAND + 0.62, 0.42, 1)}, {FIRE + 0.9, 0, gunHeld()}, {FIRE + 2.35, 0.1, worn("gun")}},
+			bullet = {{0, 0, hidden}, {LAND + 0.57, 0, inGun}, {FIRE, 0, shot(0.05, face, 1.6)}, {FIRE + 0.3, 0, inGun}, {FIRE + 2.35, 0, hidden}},
+			blood1 = {{0, 0, hidden}, {FIRE + 0.2, 0, headPool(110, -0.75)}},
+		},
+		sounds = {
+			{GRAB, "hit"}, {THROW, "swing"}, {LAND, "fall"}, {LAND + 0.55, "draw"}, {FIRE, "shot"}, {FIRE + 0.05, "snap"},
+			{FIRE + 0.2, "splat"}, {FIRE + 2.35, "tick"},
+		},
+		tail = {{0, 0, L, FK()}, {AIR, 0.3, IO, FK(18)}, {LAND, 0.3, IO, "flat"}},
+	}
+end
+
+SCENES[3] = function()
+	local THROW, HIT = 0.72, 0.92
+	local KICK = 1.76
+	local DOWN = KICK + 0.46
+	local ARRIVE = DOWN + 1.05
+	local GRIP = ARRIVE + 0.32
+	local RIP = GRIP + 0.95
+	local TOSS = RIP + 0.62
+	local FIRE = TOSS + 1.35
+	local X, Z = -4.05, -11.0 -- where you stand next to the arm
+	local face = at("f", "head", 0, 0.25, -0.55)
+	local stump = at("f", "torso", 1.2, 0.5, -0.45)
+	-- the ripped arm, carried in front of the chest
+	local function carried(c) return c.part("m", "torso") * CF(0, 0.05, -1.75) * RZ(90) * RX(12) end
+	return {
+		length = FIRE + 0.04 + 3,
+		m = {
+			root = {
+				{0, 0, L, {}},
+				{0.22, 0.2, IO, {y = 2.9, yaw = 6}},
+				{0.54, 0.28, IO, {yaw = -48, pitch = 9, z = 0.3, y = 2.82}},
+				{THROW + 0.02, 0.17, I, {yaw = 30, pitch = -16, z = -0.75, y = 2.76}},
+				{0.94, 0.2, O, {yaw = 46, pitch = -22, z = -1}},
+				{1.12, 0.18, IO, {yaw = 10, pitch = -14, y = 2.8, z = -1.4}},
+				{KICK - 0.17, 0.44, L, {yaw = -8, pitch = -4, z = -3.2, y = 2.92}},
+				{KICK, 0.15, IO, {yaw = 22, pitch = 32, z = -3.55, y = 3}},
+				{KICK + 0.1, 0.1, O, {pitch = 29, z = -3.8}},
+				{KICK + 0.42, 0.3, IO, {pitch = -6, yaw = 6, y = 2.88, z = -4.5}},
+				{ARRIVE - 0.2, 1, IO, {x = X + 0.35, z = Z + 0.9, yaw = 28, pitch = -9}},
+				{ARRIVE + 0.02, 0.3, IO, {x = X, z = Z, yaw = -90, pitch = -10, y = 2.8}},
+				{GRIP, 0.3, IO, {pitch = -50, y = 1.95}},
+				-- two tugs, then it comes off
+				{GRIP + 0.2, 0.14, I, {x = X - 0.42, pitch = -30, y = 2.1}},
+				{GRIP + 0.4, 0.2, IO, {x = X - 0.02, pitch = -46, y = 1.95}},
+				{GRIP + 0.58, 0.13, I, {x = X - 0.5, pitch = -26, y = 2.15}},
+				{GRIP + 0.78, 0.18, IO, {x = X + 0.04, pitch = -50, y = 1.9}},
+				{RIP + 0.13, 0.17, I, {x = X - 1.15, pitch = 14, y = 2.75}},
+				{RIP + 0.34, 0.2, O, {x = X - 1.5, pitch = 2, y = 2.92, yaw = -96}},
+				{TOSS - 0.1, 0.2, IO, {yaw = -128, pitch = -6, y = 2.82}},
+				{TOSS + 0.06, 0.15, I, {yaw = -48, pitch = 8, y = 2.95}},
+				{TOSS + 0.45, 0.35, IO, {yaw = -84, pitch = 0}},
+				{TOSS + 0.95, 0.35, O, {yaw = -58, pitch = -5, y = 2.87}},
+				{FIRE + 1, 0.5, IO, {yaw = -80, pitch = 0, y = 2.97}},
+				{FIRE + 2.8, 0.4, IO, {y = 3}},
+			},
+			head = {
+				{0, 0, L, {}},
+				{0.2, 0.18, IO, {pitch = -4, roll = 5}},
+				{0.54, 0.25, IO, {yaw = 42, pitch = -4, roll = 0}},
+				{THROW + 0.05, 0.16, I, {yaw = -26, pitch = 8}},
+				{1.12, 0.2, IO, {yaw = -8, pitch = 8}},
+				{KICK, 0.2, IO, {yaw = -12, pitch = -22}},
+				{KICK + 0.45, 0.3, IO, {yaw = 0, pitch = -8}},
+				{ARRIVE, 0.4, IO, {pitch = -22, yaw = 0}},
+				{GRIP, 0.3, IO, {pitch = 6}},
+				{RIP, 0.1, L, {pitch = 0}},
+				{RIP + 0.15, 0.12, O, {pitch = 24}},
+				{RIP + 0.42, 0.25, IO, {pitch = -26, yaw = 0, roll = 10}},
+				{TOSS + 0.05, 0.15, IO, {pitch = 0, yaw = 30, roll = 0}},
+				{TOSS + 0.5, 0.35, IO, {pitch = -12, yaw = 4}},
+				{TOSS + 0.95, 0.3, IO, {pitch = -16, yaw = -28, roll = -6}},
+				{FIRE + 1, 0.5, IO, {pitch = -18, yaw = -8, roll = 5}},
+				{FIRE + 2.8, 0.4, IO, {pitch = 0, yaw = 0, roll = 0}},
+			},
+			ra = {
+				STAND_ARM(),
+				{0.23, 0.2, IO, IK(at("m", "torso", 0.75, -0.75, 0.75))}, -- takes it from behind his back,
+				{0.54, 0.27, IO, FK(205, 28)},
+				{THROW, 0.14, I, FK(98, -4)},
+				{0.9, 0.16, O, FK(18, -34)},
+				{1.15, 0.24, IO, FK(-30, 10)},
+				{1.38, 0.23, IO, FK(42, 4)},
+				{KICK, 0.3, IO, FK(-36, 26)},
+				{KICK + 0.45, 0.3, IO, FK(6, 8)},
+				{ARRIVE + 0.05, 0.3, IO, FK(20, 4)},
+				{GRIP, 0.24, IO, IK(at("f", "ra", 0, -0.75, 0.42), 0, 0.6)},
+				{RIP + 0.02, 0.1, L, IK(at("f", "ra", 0, -0.75, 0.42), 0, 0.6)},
+				{TOSS, 0.1, L, IK(at("f", "ra", 0, -0.75, 0.3), 0, 0.5)},
+				{TOSS + 0.18, 0.18, O, FK(96, 42)},
+				{TOSS + 0.52, 0.28, IO, IK(gunGrip)},
+				{TOSS + 0.92, 0.32, OB, AIM(face)},
+				{FIRE + 0.95, 0.45, IO, FK(26, 5)},
+				{FIRE + 2.35, 0.3, IO, IK(gunGrip)},
+				{FIRE + 2.8, 0.35, IO, FK(0, 3)},
+			},
+			la = {
+				STAND_ARM(),
+				{0.54, 0.3, IO, FK(78, 10)},
+				{THROW + 0.06, 0.18, IO, FK(-26, 22)},
+				{1.15, 0.28, IO, FK(46, 6)},
+				{1.38, 0.23, IO, FK(-34, 10)},
+				{KICK, 0.3, IO, FK(44, 30)},
+				{KICK + 0.45, 0.3, IO, FK(-4, 8)},
+				{ARRIVE + 0.05, 0.3, IO, FK(16, 4)},
+				{GRIP + 0.04, 0.26, IO, IK(at("f", "ra", 0, -0.2, 0.42), 0, 0.6)},
+				{RIP + 0.02, 0.1, L, IK(at("f", "ra", 0, -0.2, 0.42), 0, 0.6)},
+				{TOSS, 0.1, L, IK(at("f", "ra", 0, 0.6, 0.3), 0, 0.5)},
+				{TOSS + 0.18, 0.18, O, FK(70, 26)},
+				{TOSS + 0.6, 0.35, IO, FK(-4, 7)},
+				{TOSS + 0.95, 0.3, IO, FK(-22, 14)},
+				{FIRE + 1.1, 0.5, IO, FK(-2, 5)},
+				{FIRE + 2.8, 0.4, IO, FK(0, 3)},
+			},
+			rl = joinTracks(steps({{0, 0, L, PL(0.5, 0)}}, {{0.42, 0.75, 0.75, 0.2, 0.2}, {1.18, 0.5, -2.2, 0.26, 0.5}}), {
+				{KICK - 0.15, 0.26, IO, FK(78, 0, 0, -0.75)},
+				{KICK, 0.12, I, IK(at("f", "torso", 0, 0.3, -0.5), 0, 0.5)},
+				{KICK + 0.06, 0.06, L, IK(at("f", "torso", 0, 0.3, -0.5), 0, 0.5)},
+				{KICK + 0.24, 0.16, O, FK(62, 4, 0, -0.4)},
+			}, steps({}, {{KICK + 0.46, 0.45, -5.1, 0.22, 0.1}, {DOWN + 0.42, -1.4, -7.9, 0.26, 0.45}, {DOWN + 0.86, -3.2, -10.3, 0.24, 0.45}, {ARRIVE + 0.06, X, Z + 0.7, 0.18, 0.2},
+				{RIP + 0.16, X - 1.6, Z + 0.7, 0.2, 0.3}, {TOSS + 0.02, X - 1.1, Z + 0.95, 0.2, 0.25}, {TOSS + 0.8, X - 1.15, Z + 0.55, 0.2, 0.2}})),
+			ll = steps({{0, 0, L, PL(-0.5, 0)}}, {{0.68, -0.6, -1.5, 0.24, 0.4}, {1.42, -0.45, -3.75, 0.26, 0.5}, {DOWN + 0.2, -0.9, -6.5, 0.26, 0.45}, {DOWN + 0.64, -2.6, -9.4, 0.25, 0.45},
+				{ARRIVE, X, Z - 0.7, 0.2, 0.35}, {RIP + 0.3, X - 1.9, Z - 0.6, 0.18, 0.25}, {TOSS + 0.72, X - 1.9, Z - 0.35, 0.2, 0.2}}),
+		},
+		f = {
+			root = {
+				{0, 0, L, {z = -6, yaw = 180}},
+				{0.6, 0.3, IO, {pitch = 5, y = 2.95, z = -6.1}},
+				{HIT, 0.1, L, {}},
+				{HIT + 0.08, 0.08, O, {roll = -13, yaw = 160, x = 0.25, z = -6.3, y = 2.86}},
+				{HIT + 0.36, 0.28, IO, {roll = 9, yaw = 186, x = -0.12, y = 2.8, pitch = -6}},
+				{HIT + 0.62, 0.26, IO, {roll = -7, yaw = 176, x = 0.05, y = 2.84, pitch = 3}},
+				{KICK, 0.22, IO, {roll = 2, yaw = 180, x = 0}},
+				{KICK + 0.09, 0.09, O, {pitch = -34, z = -7.1, y = 3.15, roll = 0}},
+				{DOWN, 0.37, L, {pitch = 92, z = -10, y = 0.5, arc = 0.55}},
+				{DOWN + 0.1, 0.1, O, {pitch = 82, z = -10.4, y = 0.95}},
+				{DOWN + 0.22, 0.12, I, {pitch = 90, z = -10.7, y = 0.5}},
+				{DOWN + 0.5, 0.28, O, {z = -11}},
+				-- pulled around by the arm
+				{GRIP, 0.2, L, {}},
+				{GRIP + 0.2, 0.13, I, {x = -0.34, yaw = 184, roll = 7}},
+				{GRIP + 0.4, 0.2, IO, {x = -0.16, yaw = 181, roll = 2}},
+				{GRIP + 0.58, 0.12, I, {x = -0.5, yaw = 187, roll = 11}},
+				{GRIP + 0.78, 0.18, IO, {x = -0.28, yaw = 182, roll = 3}},
+				{RIP + 0.02, 0.12, I, {x = -0.62, yaw = 189, roll = 15, y = 0.6}},
+				{RIP + 0.16, 0.12, O, {x = -0.3, roll = -12, y = 0.72, pitch = 78}},
+				{RIP + 0.5, 0.3, IO, {x = -0.2, roll = -6, y = 0.58, pitch = 84}},
+				{FIRE + 0.04, 0.1, L, {}},
+				{FIRE + 0.16, 0.12, I, {pitch = 90, roll = 0, y = 0.5}},
+			},
+			head = {
+				{0, 0, L, {}},
+				{0.5, 0.25, IO, {pitch = 4, roll = 10}},
+				{HIT, 0.1, L, {}},
+				{HIT + 0.05, 0.05, O, {yaw = -62, roll = -30, pitch = 14}},
+				{HIT + 0.3, 0.25, IO, {yaw = -34, roll = -24, pitch = -8}},
+				{HIT + 0.6, 0.3, IO, {yaw = 6, roll = 16, pitch = -18}},
+				{KICK + 0.08, 0.08, O, {yaw = 0, roll = 0, pitch = -44}},
+				{DOWN, 0.3, IO, {pitch = -22}},
+				{DOWN + 0.06, 0.08, O, {pitch = 16}},
+				{DOWN + 0.4, 0.3, IO, {pitch = -4, yaw = 20}},
+				{GRIP, 0.4, IO, {pitch = -24, yaw = -34}},
+				{RIP + 0.08, 0.1, O, {pitch = 34, yaw = 0}},
+				{RIP + 0.55, 0.35, IO, {pitch = -26, yaw = -40, roll = 0}},
+				{TOSS + 1.05, 0.3, IO, {pitch = -18, yaw = -16}},
+				{FIRE + 0.09, 0.05, O, {pitch = 26, yaw = 44, roll = 14}},
+				{FIRE + 0.5, 0.35, IO, {pitch = 0, yaw = 36, roll = 5}},
+			},
+			ra = {
+				STAND_ARM(),
+				{HIT + 0.12, 0.12, O, FK(-10, 34)},
+				{HIT + 0.45, 0.3, IO, FK(20, 8)},
+				{KICK, 0.2, IO, FK(4, 12)},
+				{KICK + 0.1, 0.1, O, FK(84, 6)},
+				{DOWN, 0.3, IO, FK(96, 24)},
+				{DOWN + 0.2, 0.2, I, FK(0, 68)},
+				{GRIP, 0.4, IO, FK(0, 74)},
+			},
+			la = {
+				STAND_ARM(),
+				{HIT + 0.12, 0.12, O, FK(30, 40)},
+				{HIT + 0.5, 0.35, IO, FK(10, 12)},
+				{KICK + 0.1, 0.1, O, FK(80, 8)},
+				{DOWN + 0.02, 0.3, IO, FK(120, 26)},
+				{DOWN + 0.24, 0.2, I, FK(176, 44)},
+				{GRIP + 0.5, 0.45, IO, FK(60, 20)},
+				{RIP + 0.1, 0.1, O, FK(100, 30)},
+				{RIP + 0.42, 0.3, IO, IK(stump, 0, 0.85)},
+				{FIRE + 0.06, 0.1, L, IK(stump, 0, 0.85)},
+				{FIRE + 0.4, 0.3, IO, FK(12, 48)},
+				{FIRE + 0.5, 0.1, I, FK(0, 52)},
+			},
+			rl = joinTracks(steps({{0, 0, L, PL(-0.5, -6)}}, {{HIT + 0.24, -0.75, -6.7, 0.18, 0.2}, {HIT + 0.62, -0.55, -6.2, 0.18, 0.15}}), {
+				{KICK + 0.12, 0.12, O, FK(58, 4)}, {DOWN, 0.3, IO, FK(44, 6)}, {DOWN + 0.26, 0.25, I, FK(0, 9)}, {RIP + 0.14, 0.12, O, FK(34, 8)}, {RIP + 0.5, 0.3, IO, FK(8, 9)}, {FIRE + 0.3, 0.2, I, FK(0, 10)},
+			}),
+			ll = joinTracks(steps({{0, 0, L, PL(0.5, -6)}}, {{HIT + 0.42, 0.7, -6.35, 0.16, 0.2}}), {
+				{KICK + 0.14, 0.13, O, FK(70, 4)}, {DOWN + 0.04, 0.3, IO, FK(58, 6)}, {DOWN + 0.34, 0.25, I, FK(0, 8)}, {RIP + 0.18, 0.14, O, FK(52, 8)}, {RIP + 0.55, 0.3, IO, FK(20, 8, 0, -0.2)}, {FIRE + 0.36, 0.25, I, FK(0, 12)},
+			}),
+		},
+		post = function(t, p)
+			-- running in / walking over
+			local run = window(t, 0.98, KICK - 0.2, 0.1) + window(t, DOWN, ARRIVE - 0.1, 0.1)
+			p.m.root.y += 0.1 * abs(sin(t * pi / 0.23)) * run
+			local walk = window(t, DOWN, ARRIVE - 0.1, 0.12)
+			p.m.add.ra = RX(30 * sin((t - DOWN) * pi / 0.22) * walk)
+			p.m.add.la = RX(-30 * sin((t - DOWN) * pi / 0.22) * walk)
+			-- dazed
+			local dazed = window(t, HIT + 0.15, KICK, 0.15)
+			p.f.head.roll += 10 * sin(t * 7) * dazed
+			p.f.head.yaw += 9 * cos(t * 7) * dazed
+			-- pulling: everything shakes from the effort
+			local pull = window(t, GRIP + 0.05, RIP, 0.1)
+			p.m.root.roll += 3 * noise(t * 18, 1) * pull
+			p.f.head.yaw += 22 * sin(t * 16) * pull
+			p.f.add.rl = RX(24 * sin(t * 15) * pull)
+			p.f.add.ll = RX(24 * sin(t * 15 + 2.2) * pull)
+			-- screaming on the floor
+			local pain = window(t, RIP + 0.2, FIRE + 0.04, 0.2)
+			p.f.root.roll += 7 * sin(t * 6.2) * pain
+			p.f.root.yaw += 4 * sin(t * 4.1) * pain
+			p.f.head.yaw += 14 * sin(t * 9) * pain
+			p.f.add.rl = p.f.add.rl * RX(22 * sin(t * 8) * pain)
+			p.f.add.ll = p.f.add.ll * RX(22 * sin(t * 8 + 2.4) * pain)
+			local recoil = kick(t, FIRE, 7)
+			p.m.add.ra = p.m.add.ra * RX(26 * recoil)
+			p.m.root.pitch += 5 * recoil
+			p.f.add.ll = p.f.add.ll * RX(8 * window(t, FIRE + 0.85, FIRE + 1.05, 0.07))
+		end,
+		props = {
+			rock = {
+				{0, 0, hidden},
+				{0.23, 0, function(c) return c.part("m", "ra") * CF(0, -1.2, -0.1) end},
+				{THROW, 0, flight(HIT - THROW, function(c) return c.part("m", "ra") * CF(0, -1.2, -0.1) end, at("f", "head", 0.35, 0.35, -0.85), 0.25, V3(-540, 90, 0))},
+				{HIT, 0, tumble(function(c) return c.part("f", "head") * CF(0.35, 0.35, -0.85) end, {{0.5, 3.4, 0.2, -4.6, 1.2, 420}, {0.28, 4.4, 0.2, -4.1, 0.45, 260}, {0.35, 5, 0.2, -3.8, 0.06, 150}})},
+			},
+			farm = {
+				{0, 0, hidden}, -- hidden = the arm is still where it belongs
+				{RIP + 0.02, 0.2, carried},
+				{TOSS, 0, tumble(carried, {{0.62, X - 5.2, 0.5, Z + 4.4, 2.3, 560}, {0.3, X - 6.6, 0.5, Z + 5.6, 0.55, 130}, {0.22, X - 7.2, 0.5, Z + 6.1, 0.12, 30}})},
+			},
+			gun = {{0, 0, worn("gun")}, {TOSS + 0.53, 0.05, gunHeld()}, {FIRE + 2.35, 0.1, worn("gun")}},
+			bullet = {{0, 0, hidden}, {TOSS + 0.54, 0, inGun}, {FIRE, 0, shot(0.045, face, 1.5)}, {FIRE + 0.3, 0, inGun}, {FIRE + 2.35, 0, hidden}},
+			blood1 = {{0, 0, hidden}, {RIP + 0.03, 0, function(c) return c.part("f", "torso") * CF(1.03, 0.4, 0) * RY(90) * RZ(25) end}},
+			blood2 = {{0, 0, hidden}, {FIRE + 0.08, 0, headPool(70, 0.75)}},
+		},
+		sounds = {
+			{THROW - 0.1, "swing"}, {HIT, "hit"}, {KICK, "punch"}, {DOWN, "fall"}, {GRIP + 0.18, "tick"}, {GRIP + 0.55, "tick"},
+			{RIP, "snap"}, {RIP + 0.04, "splat"}, {TOSS, "swing"}, {TOSS + 0.62, "fall"}, {TOSS + 0.52, "draw"},
+			{FIRE, "shot"}, {FIRE + 0.05, "splat"}, {FIRE + 2.35, "tick"},
+		},
+		tail = {{0, 0, L, FK()}, {DOWN, 0.3, IO, "flat"}},
+	}
+end
+
+SCENES[4] = function()
+	local GRAB = 2.15
+	local CUT = GRAB + 0.85
+	local SHOVE = CUT + 0.72
+	local LAND = SHOVE + 0.6
+	local F = -4.2
+	-- the knife lies across the throat (blade to the left, edge towards the neck) and is dragged to the right
+	local function throat(c, _)
+		local drag = IO(clamp((c.t - CUT) / 0.34, 0, 1))
+		local press = 0.03 * noise(c.t * 9, 3)
+		return c.part("f", "torso") * CF(1.2 + 1.15 * drag, 1 + 0.12 * drag, -0.74 - 0.22 * drag + press) * RY(-10 + 34 * drag)
+	end
+	local throatFrame = CFrame.fromMatrix(Vector3.zero, V3(0, -1, 0), V3(0, 0, -1), V3(1, 0, 0))
+	local function knifeHand(c) return throat(c).Position end
+	return {
+		length = LAND + 3,
+		m = {
+			root = {
+				{0, 0, L, {}},
+				{0.34, 0.26, OB, {yaw = -16, pitch = -3, y = 2.95}},
+				{0.95, 0.3, IO, {yaw = 6, pitch = 0}},
+				{1.2, 0.3, IO, {yaw = -8, y = 2.72, pitch = -10}},
+				{GRAB - 0.08, 0.85, L, {z = F + 1.28, yaw = 0, y = 2.78, pitch = -8}},
+				{GRAB + 0.1, 0.14, O, {z = F + 1.08, pitch = 2, y = 3.05, yaw = 4}},
+				{CUT, 0.2, IO, {pitch = 6, yaw = 6}},
+				{CUT + 0.32, 0.3, IO, {yaw = -26, pitch = 8}},
+				{SHOVE - 0.12, 0.26, IO, {yaw = -6, pitch = 10, z = F + 1.35, y = 2.9}},
+				{SHOVE + 0.06, 0.16, I, {pitch = -14, z = F + 0.85, yaw = 4, y = 2.85}},
+				{SHOVE + 0.55, 0.4, IO, {pitch = 0, z = F + 1.1, yaw = -4, y = 2.98}},
+				{SHOVE + 1.3, 0.2, IO, {yaw = -16}},
+				{SHOVE + 1.6, 0.25, IO, {yaw = 4}},
+				{LAND + 2.5, 0.4, IO, {yaw = 0, y = 3}},
+			},
+			head = {
+				{0, 0, L, {}},
+				{0.34, 0.25, O, {yaw = 14, pitch = 8, roll = 8}},
+				{0.95, 0.3, IO, {yaw = 0, pitch = 0, roll = -6}},
+				{1.3, 0.3, IO, {pitch = 8, roll = 0}},
+				{GRAB + 0.15, 0.2, IO, {yaw = -20, roll = -10, pitch = 0}},
+				{CUT + 0.3, 0.3, IO, {yaw = 16, pitch = -6, roll = -12}},
+				{SHOVE + 0.1, 0.2, IO, {yaw = 0, pitch = 4, roll = 0}},
+				{SHOVE + 0.75, 0.4, IO, {pitch = -26}},
+				{SHOVE + 1.5, 0.3, IO, {pitch = -20, yaw = -14}},
+				{LAND + 2.5, 0.5, IO, {pitch = 0, yaw = 0}},
+			},
+			la = {
+				STAND_ARM(),
+				{0.34, 0.24, OB, AIM(spot(-2.6, 5.4, -16))},
+				{0.98, 0.28, IO, FK(12, 5)},
+				{1.35, 0.3, IO, FK(52, 6)},
+				{GRAB - 0.08, 0.5, IO, FK(76, 10)},
+				{GRAB + 0.08, 0.13, O, IK(at("f", "head", -0.25, 0.62, -0.62), 0, 0.75)},
+				{SHOVE - 0.3, 0.1, L, IK(at("f", "head", -0.25, 0.62, -0.62), 0, 0.75)},
+				{SHOVE - 0.1, 0.18, IO, IK(at("f", "torso", -0.7, 0.45, 0.55), 0, 0.2)},
+				{SHOVE + 0.06, 0.13, I, FK(92, -4, 0, 0.25)},
+				{SHOVE + 0.55, 0.4, IO, FK(4, 6)},
+				{LAND + 2.5, 0.4, IO, FK(0, 3)},
+			},
+			ra = {
+				STAND_ARM(),
+				{0.98, 0.3, IO, IK(knifeGrip)},
+				{1.35, 0.34, OB, FK(48, 14)},
+				{GRAB - 0.1, 0.4, IO, FK(74, 24)},
+				{GRAB + 0.14, 0.16, OB, IK(knifeHand, 0, 0.75)},
+				{CUT + 0.36, 0.1, L, IK(knifeHand, 0, 0.75)},
+				{CUT + 0.56, 0.2, O, FK(62, 58)},
+				{SHOVE + 0.05, 0.3, IO, FK(30, 24)},
+				{SHOVE + 0.6, 0.4, IO, FK(16, 8)},
+				-- flick the blood off
+				{SHOVE + 1.28, 0.26, IO, FK(58, -34)},
+				{SHOVE + 1.44, 0.14, I, FK(34, 48)},
+				{SHOVE + 1.85, 0.35, IO, FK(26, 8)},
+				{LAND + 2.05, 0.35, IO, IK(knifeGrip)},
+				{LAND + 2.5, 0.35, IO, FK(0, 3)},
+			},
+			rl = steps({{0, 0, L, PL(0.5, 0)}}, {{1.55, 0.5, -1.2, 0.28, 0.45}, {GRAB - 0.05, 0.55, F + 1.35, 0.26, 0.45}, {SHOVE + 0.04, 0.6, F + 0.35, 0.2, 0.3}, {SHOVE + 0.6, 0.5, F + 1.1, 0.24}}),
+			ll = steps({{0, 0, L, PL(-0.5, 0)}}, {{1.3, -0.5, -0.6, 0.26, 0.45}, {1.82, -0.5, -2.2, 0.28, 0.45}, {GRAB + 0.1, -0.6, F + 1.6, 0.16, 0.2}, {SHOVE + 0.8, -0.5, F + 1.1, 0.2, 0.2}}),
+		},
+		f = {
+			root = {
+				{0, 0, L, {z = F, yaw = 180}},
+				{0.5, 0.2, IO, {pitch = 3, roll = 3}},
+				{0.84, 0.2, IO, {yaw = 196, roll = 0, pitch = 0}},
+				{1.36, 0.5, IO, {yaw = 360, y = 2.95}},
+				{1.7, 0.3, IO, {pitch = -8, y = 3}},
+				{GRAB + 0.02, 0.1, L, {}},
+				{GRAB + 0.14, 0.12, O, {pitch = 15, y = 2.52, z = F + 0.05}},
+				{CUT, 0.3, IO, {pitch = 13, y = 2.55}},
+				{CUT + 0.3, 0.28, IO, {pitch = 19, y = 2.62, roll = 4}},
+				{SHOVE - 0.05, 0.3, IO, {pitch = -8, y = 2.55, roll = 0, z = F - 0.1}},
+				{SHOVE + 0.14, 0.16, O, {pitch = -22, y = 2.8, z = F - 0.55, hy = -1, hz = -0.2}},
+				{LAND, 0.42, I, {pitch = -90, y = 3, z = F - 0.95, hy = -3, hz = -0.5}},
+				{LAND + 0.09, 0.09, O, {pitch = -84}},
+				{LAND + 0.2, 0.11, I, {pitch = -90}},
+			},
+			head = {
+				{0, 0, L, {}},
+				{0.46, 0.18, OB, {roll = 14, pitch = 4}}, -- "huh?"
+				{0.78, 0.24, IO, {yaw = 68, roll = 0, pitch = 6}},
+				{1.36, 0.45, IO, {yaw = 0, pitch = 4}},
+				{1.62, 0.22, IO, {yaw = 30, pitch = 6}},
+				{1.98, 0.3, IO, {yaw = -26, pitch = 2}},
+				{GRAB + 0.1, 0.08, O, {yaw = 0, pitch = 32}},
+				{CUT, 0.3, IO, {pitch = 27}},
+				{CUT + 0.12, 0.12, O, {pitch = 40, roll = -8}},
+				{SHOVE - 0.05, 0.35, IO, {pitch = -22, roll = 0}},
+				{SHOVE + 0.12, 0.12, O, {pitch = 24}},
+				{LAND - 0.03, 0.35, IO, {pitch = 14, yaw = 40}},
+				{LAND + 0.12, 0.12, O, {pitch = 12, yaw = 74, roll = 0}},
+			},
+			ra = {
+				STAND_ARM(),
+				{1.62, 0.3, IO, IK(at("f", "head", 0.7, 0.42, -1.02))}, -- looks around with a hand over the eyes
+				{GRAB + 0.02, 0.1, L, IK(at("f", "head", 0.7, 0.42, -1.02))},
+				{GRAB + 0.12, 0.1, O, FK(70, 44)},
+				{GRAB + 0.3, 0.17, IO, IK(at("m", "ra", 0.1, -0.72, -0.52))},
+				{CUT + 0.05, 0.1, L, IK(at("m", "ra", 0.1, -0.72, -0.52))},
+				{CUT + 0.16, 0.1, O, FK(60, 40)},
+				{CUT + 0.42, 0.2, IO, IK(at("f", "torso", 0.35, 0.92, -0.95))},
+				{SHOVE + 0.1, 0.1, L, IK(at("f", "torso", 0.35, 0.92, -0.95))},
+				{LAND - 0.02, 0.35, IO, FK(150, 26)},
+				{LAND + 0.14, 0.13, I, FK(180, 34)},
+			},
+			la = {
+				STAND_ARM(),
+				{GRAB + 0.12, 0.1, O, FK(60, 50)},
+				{GRAB + 0.34, 0.2, IO, IK(at("m", "la", -0.2, -0.72, -0.52))},
+				{CUT + 0.05, 0.1, L, IK(at("m", "la", -0.2, -0.72, -0.52))},
+				{CUT + 0.18, 0.12, O, FK(50, 46)},
+				{CUT + 0.46, 0.22, IO, IK(at("f", "torso", -0.35, 0.86, -1))},
+				{SHOVE + 0.1, 0.1, L, IK(at("f", "torso", -0.35, 0.86, -1))},
+				{LAND, 0.35, IO, FK(30, 40)},
+				{LAND + 0.14, 0.13, I, FK(0, 46)},
+			},
+			rl = joinTracks(steps({{0, 0, L, PL(-0.5, F)}}, {{1.12, 0.35, F + 0.35, 0.26, 0.3}, {1.42, 0.5, F, 0.16, 0.12}, {GRAB + 0.2, 0.6, F - 0.75, 0.14, 0.1}, {SHOVE + 0.1, 0.55, F - 1.15, 0.2, 0.2}}), {
+				{LAND, 0.3, IO, FK(-10, 5)}, {LAND + 0.12, 0.12, O, FK(-22, 7)}, {LAND + 0.3, 0.18, I, FK(0, 9)},
+			}),
+			ll = joinTracks(steps({{0, 0, L, PL(0.5, F)}}, {{1.3, -0.5, F, 0.24, 0.3}, {GRAB + 0.24, -0.55, F - 0.55, 0.14, 0.1}}), {
+				{SHOVE + 0.3, 0.2, IO, FK(-14, 3)}, {LAND + 0.05, 0.3, IO, FK(-34, 6)}, {LAND + 0.26, 0.2, I, FK(0, 12)},
+			}),
+		},
+		post = function(t, p)
+			-- pointing: "there! no, there!"
+			local point = window(t, 0.36, 0.72, 0.08)
+			p.m.add.la = RX(9 * sin((t - 0.36) * 2 * pi * 3.4) * point)
+			-- sneaking
+			local sneak = window(t, 1.1, GRAB - 0.08, 0.15)
+			p.m.root.y += 0.07 * sin(t * pi / 0.26) * sneak
+			p.m.root.roll += 3 * sin(t * pi / 0.26 * 0.5) * sneak
+			-- struggling against the grip
+			local held = window(t, GRAB + 0.15, CUT + 0.05, 0.12)
+			p.f.root.roll += 5 * sin(t * 13) * held
+			p.f.root.yaw += 6 * sin(t * 10.5 + 1) * held
+			p.f.head.roll += 7 * sin(t * 13 + 1) * held
+			p.m.root.roll += 2.5 * sin(t * 13 - 0.5) * held
+			-- choking
+			local choke = window(t, CUT + 0.3, SHOVE + 0.05, 0.1)
+			p.f.root.roll += 4 * noise(t * 15, 2) * choke
+			p.f.root.pitch += 4 * sin(t * 17) * choke
+			p.f.head.pitch += 6 * sin(t * 17 + 1) * choke
+			p.f.add.la = RX(-8 * window(t, LAND + 0.7, LAND + 0.95, 0.08))
+			p.f.add.rl = RX(-9 * window(t, LAND + 0.8, LAND + 1.05, 0.08))
+		end,
+		props = {
+			knife = {
+				{0, 0, worn("knife")},
+				{0.98, 0.06, knifeHeld()},
+				{GRAB - 0.02, 0.15, function(c) return throat(c) * throatFrame * KNIFE_GRIP:Inverse() end},
+				{CUT + 0.36, 0.18, knifeHeld()},
+				{LAND + 2.05, 0.12, worn("knife")},
+			},
+			blood1 = {
+				{0, 0, hidden},
+				{CUT + 0.12, 0, function(c) return c.part("f", "torso") * CF(0, 0.52, -0.54) * RZ(-30) end},
+				{LAND, 0, function(c)
+					local head = c.part("f", "head").Position
+					return CF(head.X - 0.95, 0.03, head.Z - 1.35) * RX(90) * RZ(15)
+				end},
+			},
+		},
+		sounds = {
+			{0.98, "draw"}, {GRAB + 0.05, "hit"}, {CUT, "slash"}, {CUT + 0.12, "splat"}, {SHOVE, "swing"}, {LAND, "fall"}, {LAND + 0.03, "splat"},
+			{SHOVE + 1.36, "swing"}, {LAND + 2.05, "tick"},
+		},
+		tail = {{0, 0, L, FK()}, {LAND, 0.35, IO, "up"}},
+	}
+end
+
+SCENES[5] = function()
+	local ROCK = 0.62 -- you take it from behind your back
+	local TOSS = 1.24
+	local VOLLEY = TOSS + 0.36
+	local FACE = VOLLEY + 0.15
+	local GUT = FACE + 0.62
+	local UPPER = GUT + 0.36
+	local KNIFE = UPPER + 0.62
+	local STICK = KNIFE + 0.13
+	local FIRE = UPPER + 1.34
+	local HEAD = FIRE + 0.14
+	local LAND = UPPER + 1.72
+	local FLY = LAND - UPPER - 0.04
+	local kickPoint = V3(0.4, 2.35, -2.05)
+	local face = at("f", "head", 0, 0.25, -0.6)
+	local skull = at("f", "head", 0, 0.35, 0.05)
+	local belly = at("f", "torso", 0, -0.25, -0.5)
+	local chin = at("f", "head", 0, -0.35, -0.55)
+	local function rockInM(c) return c.part("m", "la") * CF(0, -1.22, 0) end
+	local function stuck(c) -- the knife in his chest
+		return c.part("f", "torso") * CF(0.15, 0.3, -1.45) * RY(180) * RX(9 + 8 * kick(c.t, STICK, 7) * sin(c.t * 60)) * RZ(20) * KNIFE_GRIP:Inverse()
+	end
+	local function gunUp(c) -- held upright in front of the mouth
+		return c.part("m", "torso") * CF(0.2, 0, -1.5) * RX(80) * GUN_GRIP:Inverse()
+	end
+	return {
+		length = LAND + 4,
+		-- slow motion: {scene time, speed}
+		speed = {
+			{0, 1}, {TOSS + 0.1, 1}, {TOSS + 0.14, 0.3}, {VOLLEY - 0.14, 0.3}, {VOLLEY - 0.1, 1},
+			{FIRE + 0.004, 1}, {FIRE + 0.02, 0.085}, {HEAD + 0.018, 0.085}, {HEAD + 0.035, 1}, -- until it is through the head
+		},
+		m = {
+			root = {
+				{0, 0, L, {}},
+				{0.35, 0.3, IO, {yaw = -8, roll = 2}},
+				{ROCK, 0.24, IO, {y = 2.94, yaw = 14, roll = 0}},
+				{ROCK + 0.32, 0.3, IO, {yaw = 2, y = 3}},
+				{TOSS + 0.08, 0.2, IO, {yaw = -26, pitch = -5, y = 2.8, x = 0}},
+				{VOLLEY, 0.16, I, {yaw = 24, pitch = 21, z = -0.5, y = 3}},
+				{VOLLEY + 0.14, 0.14, O, {yaw = 36, pitch = 17, y = 3.12}},
+				{VOLLEY + 0.34, 0.2, IO, {yaw = 6, pitch = -18, y = 2.62, z = -0.9}},
+				{GUT - 0.09, 0.32, I, {z = -5.8, pitch = -34, y = 2.5, yaw = 28}},
+				{GUT, 0.1, O, {z = -6.45, pitch = -16, y = 2.6, yaw = -52}},
+				{UPPER - 0.1, 0.2, IO, {z = -6.7, y = 2.2, yaw = -46, pitch = -14, roll = 5}},
+				{UPPER + 0.03, 0.12, I, {z = -7.45, y = 3.35, yaw = 46, pitch = 9, roll = 0}},
+				{UPPER + 0.14, 0.11, O, {y = 3.8, pitch = 13}},
+				{UPPER + 0.32, 0.18, I, {y = 2.85, pitch = 2, yaw = 26}},
+				{KNIFE - 0.08, 0.2, IO, {yaw = -32, pitch = 13, y = 2.85}},
+				{KNIFE + 0.06, 0.13, I, {yaw = 26, pitch = 2, y = 3}},
+				-- turns his back on it
+				{FIRE - 0.18, 0.46, IO, {yaw = 184, pitch = 0, z = -6.0}},
+				{HEAD, 0.2, IO, {yaw = 188, pitch = -3}},
+				{LAND + 0.6, 0.4, IO, {yaw = 180, pitch = 3, y = 2.97}},
+				{LAND + 2.5, 0.4, IO, {yaw = 176, pitch = 0, y = 3}},
+				{LAND + 3.2, 0.4, IO, {yaw = 180}},
+			},
+			head = {
+				{0, 0, L, {}},
+				{0.24, 0.2, IO, {roll = 24, pitch = 2}}, -- cracks his neck
+				{0.5, 0.25, IO, {roll = -20}},
+				{ROCK + 0.32, 0.28, IO, {yaw = 34, roll = 0, pitch = -4}}, -- looks at the rock
+				{TOSS - 0.02, 0.22, IO, {yaw = 0, pitch = -4, roll = -8}},
+				{VOLLEY, 0.16, IO, {yaw = -14, pitch = -14, roll = 0}},
+				{VOLLEY + 0.4, 0.2, IO, {yaw = 0, pitch = 16}},
+				{GUT, 0.12, IO, {yaw = 34, pitch = 8}},
+				{UPPER - 0.1, 0.18, IO, {yaw = 38, pitch = 14}},
+				{UPPER + 0.12, 0.14, O, {yaw = -34, pitch = 30}},
+				{KNIFE, 0.3, IO, {yaw = -6, pitch = 34}},
+				{FIRE - 0.2, 0.35, IO, {yaw = 0, pitch = -6}},
+				{HEAD, 0.2, IO, {pitch = -13}}, -- does not even look
+				{LAND + 0.55, 0.35, IO, {pitch = -4, yaw = -8}},
+				{LAND + 1.3, 0.3, IO, {pitch = 4, yaw = 0}},
+				{LAND + 2.3, 0.35, IO, {yaw = 62, pitch = -8}},
+				{LAND + 3, 0.4, IO, {yaw = 0, pitch = 0}},
+			},
+			ra = {
+				STAND_ARM(),
+				{TOSS - 0.1, 0.4, IO, FK(0, 5)},
+				{VOLLEY, 0.22, IO, FK(-42, 30)},
+				{VOLLEY + 0.36, 0.25, IO, FK(-52, 12)},
+				{GUT, 0.2, IO, FK(-38, 16, 0, -0.1)},
+				{UPPER - 0.1, 0.2, IO, FK(-24, 10, 0, -0.2)},
+				{UPPER, 0.11, I, IK(chin, 0, 0.3)},
+				{UPPER + 0.1, 0.1, O, FK(176, -6, 0, 0.12)},
+				{UPPER + 0.38, 0.24, IO, IK(knifeGrip)},
+				{KNIFE - 0.08, 0.17, IO, FK(222, 22)},
+				{KNIFE + 0.02, 0.09, I, FK(146, -2)},
+				{KNIFE + 0.14, 0.12, O, FK(70, -18)},
+				{KNIFE + 0.42, 0.24, IO, IK(gunGrip)},
+				{FIRE - 0.06, 0.24, OB, AIM(face, 180)},
+				{LAND + 0.1, 0.1, L, AIM(face, 180)},
+				{LAND + 0.72, 0.5, IO, IK(at("m", "torso", 0.2, -0.1, -1.4), 0, 0.5)},
+				{LAND + 1.36, 0.1, L, IK(at("m", "torso", 0.2, -0.1, -1.4), 0, 0.5)},
+				{LAND + 1.62, 0.26, IO, FK(44, 8)},
+				{LAND + 2.4, 0.28, IO, IK(gunGrip)},
+				{LAND + 2.72, 0.26, IO, FK(4, 6)},
+				{LAND + 3.02, 0.24, OB, FK(84, 24)}, -- calls the knife back
+				{LAND + 3.26, 0.1, O, FK(70, 16)},
+				{LAND + 3.56, 0.26, IO, IK(knifeGrip)},
+				{LAND + 3.9, 0.28, IO, FK(0, 3)},
+			},
+			la = {
+				STAND_ARM(),
+				{ROCK, 0.28, IO, IK(at("m", "torso", -0.75, -0.75, 0.75))},
+				{ROCK + 0.32, 0.3, OB, FK(82, 16)},
+				{TOSS - 0.1, 0.16, IO, FK(56, 4)},
+				{TOSS, 0.1, I, FK(96, -4)},
+				{VOLLEY, 0.25, IO, FK(38, 44)},
+				{VOLLEY + 0.36, 0.25, IO, FK(-40, 12)},
+				{GUT - 0.09, 0.2, IO, FK(-58, 10, 0, -0.1)},
+				{GUT, 0.08, I, IK(belly, 0, 0.45)},
+				{GUT + 0.12, 0.12, L, IK(belly, 0, 0.45)},
+				{UPPER + 0.05, 0.2, IO, FK(-46, 18)},
+				{KNIFE - 0.08, 0.3, IO, FK(128, 6)},
+				{KNIFE + 0.1, 0.18, IO, FK(-20, 16)},
+				{FIRE - 0.1, 0.35, IO, FK(-4, 7)},
+				{LAND + 2.3, 0.4, IO, FK(-2, 6)},
+				{LAND + 3, 0.4, IO, FK(0, 3)},
+			},
+			rl = joinTracks({{0, 0, L, PL(0.5, 0)}}, {
+				{TOSS + 0.16, 0.24, IO, FK(-52, 6)},
+				{VOLLEY, 0.13, I, IK(function() return kickPoint end, 0, 0.3)},
+				{VOLLEY + 0.12, 0.12, O, FK(112, -8)},
+			}, steps({}, {{VOLLEY + 0.36, 0.5, -1.9, 0.2, 0.1}, {GUT - 0.12, 0.6, -5.6, 0.2, 0.5}, {UPPER - 0.02, 0.6, -7.7, 0.16, 0.2}}), {
+				{UPPER + 0.14, 0.12, O, FK(34, 4, 0, -0.3)},
+			}, steps({}, {{UPPER + 0.34, 0.6, -7.9, 0.16, 0}, {KNIFE + 0.36, -0.2, -7.0, 0.22, 0.3}, {FIRE - 0.16, -0.65, -6.35, 0.18, 0.2}, {LAND + 0.7, -0.5, -6, 0.25, 0.2}})),
+			ll = joinTracks(steps({{0, 0, L, PL(-0.5, 0)}}, {{TOSS + 0.05, -0.45, -0.5, 0.2, 0.2}, {VOLLEY + 0.52, -0.5, -3.6, 0.2, 0.5}, {GUT + 0.02, -0.6, -7.0, 0.18, 0.4}}), {
+				{UPPER + 0.14, 0.14, O, FK(-22, 4)},
+			}, steps({}, {{UPPER + 0.36, -0.6, -7.2, 0.18, 0}, {KNIFE + 0.02, -0.55, -8.2, 0.16, 0.25}, {KNIFE + 0.5, 0.5, -6.2, 0.24, 0.35}, {LAND + 0.5, 0.5, -6, 0.25, 0.15}})),
+		},
+		f = {
+			root = {
+				{0, 0, L, {z = -8, yaw = 180}},
+				{0.4, 0.3, IO, {pitch = 5, yaw = 188}},
+				{ROCK + 0.45, 0.3, IO, {yaw = 180, pitch = 5, y = 2.95, z = -8.15}}, -- "...a rock?"
+				{VOLLEY, 0.2, IO, {pitch = 8, z = -8.2}},
+				{FACE, 0.05, L, {}},
+				{FACE + 0.09, 0.09, O, {pitch = 22, z = -8.3, y = 2.92, yaw = 170}},
+				{FACE + 0.36, 0.26, IO, {pitch = 8, z = -8.9, y = 2.84, yaw = 186, roll = 6}},
+				{GUT, 0.2, IO, {pitch = 0, yaw = 180, roll = 0}},
+				{GUT + 0.08, 0.08, O, {pitch = -44, z = -9.6, y = 3.2}},
+				{UPPER, 0.28, IO, {pitch = -34, z = -9.75, y = 2.9}},
+				{UPPER + 0.04, 0.04, O, {pitch = -4, y = 3.4}},
+				{LAND, FLY, L, {pitch = 450, y = 0.5, z = -12.2, arc = 8.2}},
+				{LAND + 0.13, 0.13, O, {y = 1.5, pitch = 436, z = -12.6}},
+				{LAND + 0.27, 0.14, I, {y = 0.5, pitch = 450, z = -12.9}},
+				{LAND + 0.34, 0.07, O, {y = 0.68, pitch = 446}},
+				{LAND + 0.42, 0.08, I, {y = 0.5, pitch = 450, z = -13.05}},
+			},
+			head = {
+				{0, 0, L, {}},
+				{0.3, 0.2, IO, {roll = 10, pitch = 8}},
+				{ROCK + 0.45, 0.3, IO, {pitch = -6, roll = 15}},
+				{FACE, 0.1, IO, {roll = 0, pitch = 0}},
+				{FACE + 0.05, 0.05, O, {pitch = 58, yaw = 16}},
+				{FACE + 0.36, 0.28, IO, {pitch = 4, yaw = -12, roll = 14}},
+				{GUT + 0.07, 0.07, O, {pitch = 26, yaw = 0, roll = 0}},
+				{UPPER - 0.02, 0.2, IO, {pitch = -26}},
+				{UPPER + 0.04, 0.05, O, {pitch = 60}},
+				{KNIFE, 0.4, IO, {pitch = 18}},
+				{STICK + 0.06, 0.06, O, {pitch = -40}},
+				{FIRE, 0.4, IO, {pitch = 8}},
+				{HEAD - 0.015, 0.02, L, {}},
+				{HEAD + 0.05, 0.065, O, {pitch = 62, yaw = 24}},
+				{LAND + 0.05, 0.1, O, {pitch = -10, yaw = 0}},
+				{LAND + 0.45, 0.3, IO, {pitch = 0, yaw = -34, roll = -6}},
+			},
+			ra = {
+				STAND_ARM(),
+				{0.3, 0.26, OB, FK(66, 18)}, -- "come on"
+				{ROCK + 0.45, 0.35, IO, FK(6, 7)},
+				{VOLLEY + 0.1, 0.2, IO, FK(70, 10)},
+				{FACE + 0.12, 0.12, O, FK(50, 58)},
+				{FACE + 0.42, 0.28, IO, FK(20, 22)},
+				{GUT + 0.1, 0.1, O, FK(84, 0)},
+				{UPPER - 0.02, 0.2, IO, IK(at("f", "torso", 0.2, -0.3, -0.95))},
+				{UPPER + 0.14, 0.14, O, FK(-20, 46)},
+				{STICK, 0.3, IO, FK(-40, 60)},
+				{STICK + 0.12, 0.12, O, FK(86, 26)},
+				{FIRE, 0.45, IO, FK(130, 50)},
+				{LAND, 0.2, IO, FK(80, 40)},
+				{LAND + 0.2, 0.18, I, FK(20, 66)},
+				{LAND + 0.44, 0.2, I, FK(0, 64)},
+			},
+			la = {
+				STAND_ARM(),
+				{0.32, 0.28, OB, FK(62, 20)},
+				{ROCK + 0.5, 0.35, IO, FK(4, 7)},
+				{VOLLEY + 0.12, 0.2, IO, FK(64, 12)},
+				{FACE + 0.14, 0.13, O, FK(70, 62)},
+				{FACE + 0.42, 0.28, IO, FK(-14, 24)},
+				{GUT + 0.1, 0.1, O, FK(92, 2)},
+				{UPPER - 0.02, 0.2, IO, IK(at("f", "torso", -0.25, -0.4, -0.95))},
+				{UPPER + 0.16, 0.15, O, FK(-10, 52)},
+				{STICK, 0.3, IO, FK(-30, 74)},
+				{STICK + 0.13, 0.13, O, FK(98, 18)},
+				{FIRE, 0.45, IO, FK(150, 62)},
+				{LAND, 0.2, IO, FK(110, 40)},
+				{LAND + 0.22, 0.2, I, FK(166, 48)},
+				{LAND + 0.46, 0.2, I, FK(180, 50)},
+			},
+			rl = joinTracks(steps({{0, 0, L, PL(-0.55, -8)}}, {{ROCK + 0.45, -0.55, -8.35, 0.22, 0.2}, {FACE + 0.2, -0.65, -8.9, 0.16, 0.25}, {FACE + 0.52, -0.6, -9.3, 0.16, 0.2}}), {
+				{UPPER + 0.14, 0.13, O, FK(-24, 6)}, {STICK + 0.1, 0.4, IO, FK(52, 6)}, {FIRE, 0.4, IO, FK(18, 14)}, {LAND + 0.08, 0.2, IO, FK(56, 6)}, {LAND + 0.3, 0.2, I, FK(8, 9)}, {LAND + 0.5, 0.18, I, FK(0, 10)},
+			}),
+			ll = joinTracks(steps({{0, 0, L, PL(0.55, -8)}}, {{FACE + 0.36, 0.65, -8.7, 0.18, 0.25}}), {
+				{UPPER + 0.16, 0.14, O, FK(12, 6)}, {STICK + 0.1, 0.4, IO, FK(20, 6)}, {FIRE, 0.4, IO, FK(-22, 10)}, {LAND + 0.1, 0.2, IO, FK(74, 6)}, {LAND + 0.36, 0.22, I, FK(12, 12)}, {LAND + 0.56, 0.18, I, FK(0, 14)},
+			}),
+		},
+		post = function(t, p)
+			-- bouncing on the spot, waving you over
+			local taunt = window(t, 0, ROCK, 0.08)
+			p.f.root.y += 0.08 * abs(sin(t * 2 * pi / 0.36)) * taunt
+			p.f.add.ra = RX(13 * sin(t * 19) * taunt)
+			p.f.add.la = RX(13 * sin(t * 19 + 0.5) * taunt)
+			p.m.add.la = RX(6 * window(t, TOSS - 0.3, TOSS - 0.14, 0.05)) -- weighs the rock
+			local impact = kick(t, UPPER, 10)
+			p.m.root.roll += 6 * noise(t * 30, 1) * impact
+			local recoil = kick(t, FIRE, 14)
+			p.m.add.ra = RX(18 * recoil)
+			-- limbs flutter in the air
+			local air = window(t, UPPER + 0.1, LAND, 0.1)
+			p.f.add.rl = RX(14 * sin(t * 9) * air)
+			p.f.add.ll = RX(14 * sin(t * 9 + 2) * air)
+			p.f.root.roll += 16 * sin((t - UPPER) * 3) * air
+			-- knocked further around by the headshot
+			local spun = clamp((t - HEAD) / (LAND - HEAD), 0, 1)
+			p.f.root.roll += 26 * sin(pi * spun) * (t > HEAD and 1 or 0)
+			-- blows the smoke away
+			p.m.root.pitch += -3 * window(t, LAND + 0.95, LAND + 1.3, 0.1)
+			p.f.add.rl = p.f.add.rl * RX(9 * window(t, LAND + 1.1, LAND + 1.35, 0.08))
+		end,
+		props = {
+			rock = {
+				{0, 0, hidden},
+				{ROCK, 0, rockInM},
+				{TOSS, 0, flight(VOLLEY - TOSS, rockInM, function() return kickPoint + V3(0, 0.25, 0) end, 1.35, V3(300, 90, 0))},
+				{VOLLEY, 0, flight(FACE - VOLLEY, function() return CF(kickPoint + V3(0, 0.25, 0)) end, face, 0.15, V3(-900, 0, 0))},
+				{FACE, 0, tumble(function(c) return CF(face(c)) end, {{0.55, 3.2, 0.2, -5.2, 2.4, 500}, {0.3, 4.2, 0.2, -4.3, 0.6, 260}, {0.35, 4.8, 0.2, -3.9, 0.08, 120}})},
+			},
+			knife = {
+				{0, 0, worn("knife")},
+				{UPPER + 0.39, 0.05, knifeHeld()},
+				{KNIFE, 0.05, (function()
+					local start
+					return function(c, u)
+						start = start or (c.part("m", "ra") * KNIFE_IN_ARM).Position
+						local goal = c.part("f", "torso") * V3(0.15, 0.3, -1.5)
+						local s = clamp(u / (STICK - KNIFE), 0, 1)
+						return CFrame.lookAt(start:Lerp(goal, s), c.part("f", "torso") * V3(0.15, 0.3, 0)) * RX(-360 * (1 - s)) * KNIFE_GRIP:Inverse()
+					end
+				end)()},
+				{STICK, 0, stuck},
+				{LAND + 2.86, 0, flight(0.32, stuck, function(c) return (knifeHeld()(c)).Position end, 1.6, V3(0, 0, 1080))},
+				{LAND + 3.18, 0.05, knifeHeld()},
+				{LAND + 3.57, 0.1, worn("knife")},
+			},
+			gun = {
+				{0, 0, worn("gun")},
+				{KNIFE + 0.43, 0.04, gunHeld(KNIFE + 0.44, FIRE - KNIFE - 0.52, 1)},
+				{LAND + 0.4, 0.3, gunUp},
+				{LAND + 1.5, 0.12, gunHeld(LAND + 1.6, 0.7, 3)},
+				{LAND + 2.4, 0.1, worn("gun")},
+			},
+			bullet = {
+				{0, 0, hidden}, {KNIFE + 0.44, 0, inGun},
+				{FIRE, 0, shot(HEAD - FIRE, skull, 6)}, {FIRE + 0.5, 0, inGun}, {LAND + 2.4, 0, hidden},
+			},
+			blood1 = {{0, 0, hidden}, {STICK, 0, chestBlood}},
+			blood2 = {{0, 0, hidden}, {LAND + 0.27, 0, headPool(20, -0.7)}},
+			blood3 = {{0, 0, hidden}, {LAND, 0, pool(1.9, -12.4, 80)}},
+			blood4 = {{0, 0, hidden}, {LAND, 0, pool(-1.7, -14.6, 200)}},
+			blood5 = {{0, 0, hidden}, {LAND + 0.03, 0, pool(1.5, -15.4, 300)}},
+		},
+		sounds = {
+			{ROCK, "tick"}, {TOSS + 0.1, "slow"}, {VOLLEY, "punch"}, {FACE, "hit"}, {GUT, "punch"}, {UPPER, "punch"},
+			{UPPER + 0.38, "draw"}, {KNIFE - 0.04, "swing"}, {STICK, "splat"}, {KNIFE + 0.42, "draw"}, {FIRE, "shot"}, {FIRE + 0.02, "slow"},
+			{HEAD, "snap"}, {LAND, "fall"}, {LAND + 0.02, "splat"}, {LAND + 0.27, "fall"}, {LAND + 1.65, "swing"}, {LAND + 2.4, "tick"}, {LAND + 2.86, "draw"}, {LAND + 3.18, "tick"},
+		},
+		tail = {{0, 0, L, FK()}, {UPPER + 0.2, 0.3, IO, FK(-30)}, {FIRE, 0.5, IO, FK(35)}, {LAND + 0.1, 0.25, IO, "flat"}},
+	}
+end
+
+---------------------------------------------------------------- state
+local hats = {} -- name -> handle ("limb1".."limb4", "blood1".."blood5")
+local targets = {} -- handle -> world CFrame
+local rig -- {real, realHumanoid, fake, humanoid, root, parts}
+local scene, sceneTime, origin
+local fade -- the last pose of a scene, blended into the normal movement
+local frozen -- scene time to stand still at (testing)
+local walkPhase, moving, running, airborne, clock = 0, 0, 0, 0, 0
+local held, lastHeld -- "gun" / "knife" while the tool is equipped
+local heldBlend, shootAt, slashAt, bulletFly = 0, -10, -10, nil
+local ground = 0
+local corpse -- hat name -> world CFrame of the last body, stays until the next move
+local air = {time = 0, fall = 0, side = 1, landed = -10, power = 0} -- jump state
+
+---------------------------------------------------------------- normal movement (idle, walk, jump, fall, tools)
+local function movement(dt)
+	local root, humanoid = rig.root, rig.humanoid
+	clock += dt
+	local velocity = root.AssemblyLinearVelocity
+	local speed = (velocity * V3(1, 0, 1)).Magnitude
+	local onFloor = humanoid.FloorMaterial ~= Enum.Material.Air
+	local follow = 1 - exp(-dt * 11)
+	moving = mix(moving, onFloor and clamp(speed / 16, 0, 1.3) or 0, follow)
+	running = mix(running, onFloor and clamp((speed - 17) / 10, 0, 1) or 0, follow)
+	airborne = mix(airborne, onFloor and 0 or 1, 1 - exp(-dt * 24))
+	if not onFloor then
+		if air.time == 0 then air.side = -air.side end -- the other knee leads every jump
+		air.time += dt
+		air.fall = math.min(velocity.Y, 0)
+	elseif dt > 0 then
+		if air.time > 0.12 then
+			air.landed, air.power = clock, clamp(-air.fall / 55, 0.35, 1.25)
+		end
+		air.time, air.fall = 0, 0
+	end
+	heldBlend = mix(heldBlend, held and 1 or 0, 1 - exp(-dt * 16))
+	walkPhase += dt * (4 + speed * 0.36) * (speed > 0.5 and 1 or 0)
+
+	local s, breath = sin(walkPhase), sin(clock * 1.9)
+	local back = root.CFrame:VectorToObjectSpace(velocity).Z > 1 and -0.6 or 1
+	local still = 1 - math.min(moving, 1)
+
+	local pose = {}
+	pose.root = CF(0, 0.03 * breath * still - 0.02 + (0.1 + 0.12 * running) * abs(cos(walkPhase)) * moving, 0)
+		* RY(5 * s * moving) * RX(-(5 + 9 * running) * moving * back) * RZ(1.5 * cos(walkPhase) * moving)
+	pose.head = {pitch = 1.5 * breath * still + (3 + 7 * running) * moving, yaw = -4 * s * moving + 5 * sin(clock * 0.45) * still, roll = 0}
+
+	local function limb(p, o) return RX(p) * RZ(o) end
+	local a, g = airborne, 1 - airborne
+	pose.ra = {limb(-(38 + 20 * running) * s * moving * g, 3 + 1.4 * breath * still), 0}
+	pose.la = {limb((38 + 20 * running) * s * moving * g, -3 - 1.4 * breath * still), 0}
+	pose.rl = {limb((40 + 12 * running) * s * moving * g, 1), -0.12 * math.max(0, cos(walkPhase)) * moving * g}
+	pose.ll = {limb(-(40 + 12 * running) * s * moving * g, -1), -0.12 * math.max(0, -cos(walkPhase)) * moving * g}
+	local lead, trail = "rl", "ll"
+	if air.side < 0 then lead, trail = trail, lead end
+
+	local function blendLimb(name, p, o, stretch, weight)
+		local current = pose[name]
+		current[1] = current[1]:Lerp(limb(p, o * JOINT[name].side), weight)
+		current[2] = mix(current[2], stretch, weight)
+	end
+
+	-- in the air: push off -> knee up at the top -> reach for the floor, driven by the vertical speed
+	if a > 0.005 then
+		local k = clamp(velocity.Y / 48, -1, 1)
+		local function through(push, top, reach)
+			return k > 0 and mix(top, push, IO(k)) or mix(top, reach, IO(-k))
+		end
+		local forward = math.min(speed / 16, 1.5) * back
+		local flap = window(air.time, 0.75, 1e9, 0.3) -- long falls: arms start to paddle
+		local paddle = 22 * sin(clock * 15) * flap
+		blendLimb(air.side > 0 and "la" or "ra", through(158, 88, 34) + paddle, through(8, 34, 82), 0, a)
+		blendLimb(air.side > 0 and "ra" or "la", through(mix(150, -48, math.min(forward, 1)), mix(80, -20, math.min(forward, 1)), 22) - paddle, through(10, 40, 88), 0, a)
+		blendLimb(lead, through(-6, 66, 24) + paddle, through(2, 4, 7), through(0.12, -0.72, -0.12), a)
+		blendLimb(trail, through(-20, -30, -12) - paddle, through(2, 3, 9), through(0.1, -0.35, 0), a)
+		pose.root *= CF(0, 0, 0) * RX(through(7, -9, -15) * a - 5 * forward * a) * RY(through(0, 9, 3) * air.side * a)
+		pose.head.pitch += through(14, 2, -16) * a
+	end
+
+	-- landing: knees give in, then spring back up
+	local since = clock - air.landed
+	if since < 0.5 and onFloor then
+		local squash = since < 0.07 and O(since / 0.07) or exp(-(since - 0.07) * 9) * cos((since - 0.07) * 9)
+		squash *= air.power * mix(1, 0.55, math.min(moving, 1))
+		local drop, w = 0.62 * squash, clamp(squash, 0, 1)
+		pose.root = CF(0, -drop, 0) * pose.root * RX(-17 * squash)
+		blendLimb("ra", 38, 32, 0, w * 0.85)
+		blendLimb("la", 38, 32, 0, w * 0.85)
+		for _, name in {"rl", "ll"} do -- feet stay on the floor, turned against the lean
+			local current = pose[name]
+			current[1] = RX(17 * squash) * current[1] * RZ(9 * w * JOINT[name].side)
+			current[2] -= math.max(drop, 0)
+		end
+		pose.head.pitch += 9 * squash
+	end
+
+	if heldBlend > 0.01 then
+		local goal
+		if lastHeld == "knife" then
+			local u = clock - slashAt
+			local cut = u < 0.4 and sin(clamp(u / 0.4, 0, 1) * pi) or 0
+			goal = RX(38 + 4 * breath + 70 * cut) * RZ(mix(6, u < 0.2 and 50 or -30, cut))
+			pose.root *= RY(-24 * cut * (u < 0.2 and 1 or -1))
+		else
+			goal = RX(90 + 1.5 * breath + 26 * kick(clock, shootAt, 9))
+		end
+		pose.ra[1] = pose.ra[1]:Lerp(goal, heldBlend)
+	end
+	return pose
+end
+
+---------------------------------------------------------------- pose -> CFrames
+local function wornCF(name, torso, head)
+	local data = WORN[name]
+	return (data[1] == "head" and head or torso) * data[2]
+end
+
+local TAIL_POSE = {
+	flat = CF(0.35, -0.75, 0.35) * RZ(-55) * RX(-90) * RZ(80), -- lying on the back: tail out to the side
+	up = RX(38),
+}
+local function tailPose(value, side)
+	if type(value) == "string" then return TAIL_POSE[value] end
+	return RX(value.p)
+end
+
+-- everything of one frame of a scene, in scene space
+local function evaluate(s, t, blend, base)
+	local p = {}
+	for _, who in {"m", "f"} do
+		local tracks = s[who]
+		p[who] = {root = sampleNumbers(tracks.root, t, ROOT_FIELDS), head = sampleNumbers(tracks.head, t, HEAD_FIELDS), add = {}}
+	end
+	s.post(t, p)
+
+	local ctx = {t = t}
+	local parts = {m = {}, f = {}}
+	local locals = {}
+	local mRoot = CF(p.m.root.x, 3, p.m.root.z) * RY(p.m.root.yaw)
+
+	function ctx.part(who, name)
+		local done = parts[who][name]
+		if done then return done end
+		local value
+		if name == "torso" then
+			value = torsoCF(p[who].root)
+			if who == "m" then
+				local rel = mRoot:ToObjectSpace(value)
+				if blend < 1 then rel = base.root:Lerp(rel, blend) end
+				locals.root = rel
+				value = mRoot * rel
+			end
+		elseif name == "head" then
+			local h = p[who].head
+			if who == "m" then
+				if blend < 1 then
+					h = {pitch = mix(base.head.pitch, h.pitch, blend), yaw = mix(base.head.yaw, h.yaw, blend), roll = mix(base.head.roll, h.roll, blend)}
+				end
+				locals.head = h
+			end
+			value = headCF(ctx.part(who, "torso"), h)
+		else
+			local override = who == "f" and name == "ra" and s.props.farm and ctx.prop("farm")
+			if override then
+				value = override
+			else
+				local torso, joint = ctx.part(who, "torso"), JOINT[name]
+				local a, b, e, u = locate(s[who][name], t)
+				local rot, stretch
+				if a == b then
+					rot, stretch = limbValue(ctx, torso, joint, b[4])
+				elseif a[4].kind == "plant" and b[4].kind == "plant" then
+					local foot = a[4].pos:Lerp(b[4].pos, e) + UP * ((b.lift or 0) * sin(pi * u))
+					rot, stretch = solve(torso, joint, foot, 0, -0.95, 0.3)
+				else
+					rot, stretch = limbValue(ctx, torso, joint, b[4])
+					if u < 1 then
+						local rot0, stretch0 = limbValue(ctx, torso, joint, a[4])
+						rot, stretch = rot0:Lerp(rot, e), mix(stretch0, stretch, e)
+					end
+				end
+				if p[who].add[name] then rot *= p[who].add[name] end
+				if who == "m" then
+					if blend < 1 then
+						rot, stretch = base[name][1]:Lerp(rot, blend), mix(base[name][2], stretch, blend)
+					end
+					locals[name] = {rot, stretch}
+				end
+				value = limbCF(torso, joint, rot, stretch)
+			end
+		end
+		parts[who][name] = value
+		return value
+	end
+	function ctx.worn(name)
+		return wornCF(name, ctx.part("m", "torso"), ctx.part("m", "head"))
+	end
+	local props = {}
+	function ctx.prop(name)
+		if props[name] ~= nil then return props[name] or nil end
+		local track = s.props[name]
+		if not track then
+			props[name] = WORN[name] and ctx.worn(name) or false
+			return props[name] or nil
+		end
+		local index = 1
+		for i, key in track do
+			if t >= key[1] then index = i end
+		end
+		local key, before = track[index], track[index - 1]
+		local value = key[3](ctx, t - key[1])
+		if before and value and t - key[1] < key[2] then
+			local old
+			if name == "farm" and before[3] == hidden then -- comes off the shoulder
+				local torso = ctx.part("f", "torso")
+				local rot, stretch = limbValue(ctx, torso, JOINT.ra, s.f.ra[#s.f.ra][4])
+				old = limbCF(torso, JOINT.ra, rot, stretch)
+			else
+				old = before[3](ctx, t - before[1])
+			end
+			if old then value = old:Lerp(value, O((t - key[1]) / key[2])) end
+		end
+		props[name] = value or false
+		return value
+	end
+
+	return ctx, mRoot, locals
+end
+
+---------------------------------------------------------------- drawing
+local function put(name, cframe)
+	if scene and scene.world then scene.world[name] = cframe end
+	local handle = hats[name]
+	if handle then targets[handle] = cframe end
+end
+
+local function hideCF(index)
+	local base = rig.root.Position
+	return CF(base.X + (index % 5 - 2) * 3, ground - CONFIG.HideDepth, base.Z + math.floor(index / 5) * 3)
+end
+
+local FAKE_PARTS = {"torso", "head", "hair", "tail", "limb1", "limb2", "limb3", "limb4", "extra1", "extra2", "extra3"}
+local LIMB_OF = {limb1 = "ra", limb2 = "la", limb3 = "rl", limb4 = "ll"}
+local LIMB_NAME = {ra = "Right Arm", la = "Left Arm", rl = "Right Leg", ll = "Left Leg"}
+
+local function body(part, cframe)
+	local real = rig.parts[part]
+	if real then targets[real] = cframe end
+end
+
+local function placeMain(world, pose)
+	local torso = world * pose.root
+	local head = headCF(torso, pose.head)
+	body("HumanoidRootPart", world)
+	body("Torso", torso)
+	body("Head", head)
+	for _, name in LIMBS do
+		body(LIMB_NAME[name], limbCF(torso, JOINT[name], pose[name][1], pose[name][2]))
+	end
+	return torso, head
+end
+
+local function draw(dt)
+	local base = movement(scene and 0 or dt)
+
+	if scene then
+		local s = scene
+		local blend = IO(clamp(sceneTime / 0.18, 0, 1))
+		local ctx, mRoot, locals = evaluate(s, sceneTime, blend, base)
+		local world = origin * mRoot
+		rig.root.CFrame = world
+		for _, name in LIMBS do ctx.part("m", name) end
+		ctx.part("m", "head")
+		placeMain(world, locals)
+		scene.last = locals
+
+		for index, name in FAKE_PARTS do
+			local cframe
+			if name == "torso" then
+				cframe = ctx.part("f", "torso")
+			elseif WORN[name] and name ~= "tail" then
+				cframe = ctx.part("f", WORN[name][1]) * WORN[name][2]
+			elseif name == "tail" then
+				local a, b, e = locate(s.tail, sceneTime)
+				local rot = tailPose(a[4]):Lerp(tailPose(b[4]), e)
+				local lying = type(b[4]) == "string" and e or 0
+				local wag = RY(9 * sin(sceneTime * 4) * (1 - lying)) -- small sway so it never looks stiff
+				local waist = CF(0, -1, 0.3)
+				cframe = ctx.part("f", "torso") * waist * rot * wag * waist:Inverse() * WORN.tail[2]
+			else
+				cframe = ctx.part("f", LIMB_OF[name]) * LIMB_ROT
+			end
+			put(name, origin * cframe)
+		end
+		for _, name in {"gun", "knife", "rock", "bullet"} do
+			local cframe = ctx.prop(name)
+			put(name, cframe and origin * cframe or hideCF(name == "rock" and 14 or 15))
+		end
+		for i = 1, 5 do
+			local cframe = s.props["blood" .. i] and ctx.prop("blood" .. i)
+			put("blood" .. i, cframe and origin * cframe or hideCF(8 + i))
+			if not cframe then s.world["blood" .. i] = nil end
+		end
+		return
+	end
+
+	if fade then
+		fade.t += dt
+		local u = IO(clamp(fade.t / 0.35, 0, 1))
+		local from = fade.pose
+		base.root = from.root:Lerp(base.root, u)
+		for _, key in HEAD_FIELDS do base.head[key] = mix(from.head[key], base.head[key], u) end
+		for _, name in LIMBS do
+			base[name] = {from[name][1]:Lerp(base[name][1], u), mix(from[name][2], base[name][2], u)}
+		end
+		if u >= 1 then fade = nil end
+	end
+
+	local torso, head = placeMain(rig.root.CFrame, base)
+	local arm = limbCF(torso, JOINT.ra, base.ra[1], base.ra[2])
+	put("gun", held == "gun" and arm * GUN_IN_ARM * GUN_GRIP:Inverse() or wornCF("gun", torso, head))
+	put("knife", held == "knife" and arm * KNIFE_IN_ARM * KNIFE_GRIP:Inverse() or wornCF("knife", torso, head))
+	put("rock", hideCF(14))
+	if bulletFly then
+		bulletFly.t += dt
+		local travelled = bulletFly.t * 220
+		if travelled > bulletFly.distance then
+			bulletFly = nil
+		else
+			local p = bulletFly.from + bulletFly.direction * travelled
+			put("bullet", pointed(p, p + bulletFly.direction))
+		end
+	end
+	if not bulletFly then
+		put("bullet", hideCF(15))
+	end
+	for index, name in FAKE_PARTS do put(name, corpse and corpse[name] or hideCF(index - 1)) end
+	for i = 1, 5 do put("blood" .. i, corpse and corpse["blood" .. i] or hideCF(8 + i)) end
+end
+
+---------------------------------------------------------------- playing scenes
+local function floorBelow(position)
+	local params = RaycastParams.new()
+	local ignore = {rig.fake, rig.real}
+	for _, player in Players:GetPlayers() do
+		if player.Character then table.insert(ignore, player.Character) end
+	end
+	params.FilterDescendantsInstances = ignore
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local hit = workspace:Raycast(position, V3(0, -60, 0), params)
+	return hit and hit.Position.Y
+end
+
+local function unequip() -- the tool is on whichever of the two the game sees as your character
+	rig.humanoid:UnequipTools()
+	rig.realHumanoid:UnequipTools()
+end
+
+local function stopScene(finished)
+	if not scene then return end
+	corpse = finished == true and scene.world or nil
+	fade = scene.last and {pose = scene.last, t = 0}
+	scene = nil
+	frozen = nil
+	rig.root.Anchored = false
+	rig.root.AssemblyLinearVelocity = Vector3.zero
+	rig.humanoid.AutoRotate = true
+end
+
+local function playScene(index)
+	if not (alive and rig) or scene or not SCENES[index] then return end
+	local floor = floorBelow(rig.root.Position)
+	if not floor then return end
+	unequip()
+	held, bulletFly, fade, corpse = nil, nil, nil, nil
+	ground = floor
+	local look = rig.root.CFrame.LookVector
+	origin = CF(rig.root.Position.X, floor, rig.root.Position.Z) * CFrame.Angles(0, math.atan2(-look.X, -look.Z), 0)
+
+	local new = SCENES[index]()
+	for _, who in {"m", "f"} do
+		fill(new[who].root, ROOT_DEFAULT)
+		fill(new[who].head, HEAD_DEFAULT)
+	end
+	table.sort(new.sounds, function(a, b) return a[1] < b[1] end)
+	new.nextSound = 1
+	new.world = {}
+	rig.humanoid.AutoRotate = false
+	rig.root.Anchored = true
+	sceneTime = 0
+	scene = new
+end
+
+local function advance(dt)
+	if not scene then return end
+	if frozen then
+		sceneTime = frozen
+		return
+	end
+	local speed = 1
+	if scene.speed then
+		for i, key in scene.speed do
+			local following = scene.speed[i + 1]
+			if sceneTime >= key[1] then
+				speed = following and mix(key[2], following[2], clamp((sceneTime - key[1]) / (following[1] - key[1]), 0, 1)) or key[2]
+			end
+		end
+	end
+	sceneTime += dt * speed
+	while scene.nextSound <= #scene.sounds and scene.sounds[scene.nextSound][1] <= sceneTime do
+		play(scene.sounds[scene.nextSound][2])
+		scene.nextSound += 1
+	end
+	if sceneTime >= scene.length then stopScene(true) end
+end
+
+---------------------------------------------------------------- reanimation
+local netlessUp = V3(0, 25.1, 0)
+local function netless(v)
+	local magnitude = v.Magnitude
+	if magnitude > 1 and magnitude < 100 then
+		local unit = v.Unit
+		if unit.Y > 0.25 or unit.Y < -0.75 then return v * (25.1 / v.Y) end
+		v = unit * 125
+	end
+	return v * V3(1, 0, 1) + netlessUp
+end
+
+local function stop(revive)
+	if not alive then return end
+	alive = false
+	env.FightAnimationStop, env.FightAnimation = nil, nil
+	pcall(RunService.UnbindFromRenderStep, RunService, "FightAnimation")
+	pcall(RunService.UnbindFromRenderStep, RunService, "FightAnimationInput")
+	for i = #cleanups, 1, -1 do
+		local item = cleanups[i]
+		if typeof(item) == "RBXScriptConnection" then item:Disconnect() else pcall(item.Destroy, item) end
+	end
+	table.clear(cleanups)
+	table.clear(targets)
+	pcall(StarterGui.SetCore, StarterGui, "ResetButtonCallback", true)
+	if rig then
+		if revive and rig.real.Parent then
+			local place = floorBelow(rig.root.Position) and CF(rig.root.Position) * rig.root.CFrame.Rotation
+			me.Character = rig.real
+			workspace.CurrentCamera.CameraSubject = rig.realHumanoid
+			respawn(place)
+		end
+		pcall(rig.fake.Destroy, rig.fake)
+		rig = nil
+	end
+end
+env.FightAnimationStop = function() stop(true) end
+
+local function lostHats() -- hats the server has not handed over, only you would see them move
+	local lost = 0
+	for _, handle in isnetworkowner and hats or {} do
+		if handle.Parent and not isnetworkowner(handle) then lost += 1 end
+	end
+	return lost
+end
+
+local function reanimate(character)
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local animate = character:FindFirstChild("Animate")
+	if animate then animate.Disabled = true end
+	for _, track in humanoid:GetPlayingAnimationTracks() do track:Stop(0) end
+
+	-- the invisible copy you walk around with
+	character.Archivable = true
+	local fake = character:Clone()
+	for _, d in fake:GetDescendants() do
+		if d:IsA("LuaSourceContainer") or d:IsA("Animator") or d:IsA("Accoutrement") or d:IsA("ForceField") or d:IsA("Tool") then
+			d:Destroy()
+		elseif d:IsA("BasePart") then
+			d.Transparency = 1
+			d.Anchored = false
+		elseif d:IsA("Decal") then
+			d.Transparency = 1
+		end
+	end
+	local fakeHumanoid = fake:FindFirstChildOfClass("Humanoid")
+	fakeHumanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+	fakeHumanoid.BreakJointsOnDeath = false
+	fakeHumanoid.RequiresNeck = false
+	if fakeHumanoid.Health <= 0 then fakeHumanoid.Health = fakeHumanoid.MaxHealth end
+
+	local new = {real = character, realHumanoid = humanoid, fake = fake, humanoid = fakeHumanoid, root = fake.HumanoidRootPart, parts = {}}
+	for _, name in {"HumanoidRootPart", "Torso", "Head", "Right Arm", "Left Arm", "Right Leg", "Left Leg"} do
+		new.parts[name] = character:FindFirstChild(name)
+	end
+
+	-- the server has to see the death, that is what frees the limbs and hats for everyone else
+	if replicatesignal then
+		pcall(function() replicatesignal(humanoid.ServerBreakJoints) end)
+	end
+	character:BreakJoints()
+	humanoid.Health = 0
+	pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Dead) end)
+	task.wait(0.25)
+	for _, d in character:GetDescendants() do
+		if d:IsA("JointInstance") or d:IsA("Constraint") or d:IsA("WeldConstraint") then d:Destroy() end
+	end
+
+	fake.Name = character.Name
+	fake.Parent = workspace
+	me.Character = fake
+	workspace.CurrentCamera.CameraSubject = fakeHumanoid
+	rig = new
+	ground = floorBelow(new.root.Position) or (new.root.Position.Y - 3)
+
+	-- your own accessories keep following the part they were on
+	local extras = {}
+	local ours = {}
+	for _, handle in hats do ours[handle] = true end
+	for _, accessory in character:GetChildren() do
+		local handle = accessory:IsA("Accoutrement") and accessory:FindFirstChild("Handle")
+		if handle and not ours[handle] then
+			for _, attachment in handle:GetChildren() do
+				local point = attachment:IsA("Attachment") and POINT[attachment.Name]
+				if point then
+					extras[handle] = {({head = "Head", torso = "Torso", ra = "Right Arm", la = "Left Arm", rl = "Right Leg", ll = "Left Leg"})[point[1]], point[2] * attachment.CFrame:Inverse()}
+					break
+				end
+			end
+		end
+	end
+
+	local still = {} -- the body on the floor must not get your walking velocity, others would see it slide
+	for name, handle in hats do
+		if name ~= "gun" and name ~= "knife" and name ~= "bullet" then still[handle] = true end
+	end
+	local walkSpeed = fakeHumanoid.WalkSpeed
+	local jitter = rad(0.05)
+	local function apply(withVelocity)
+		jitter = -jitter
+		local nudge = CFrame.Angles(0, 0, jitter)
+		local velocity = netless(rig.root.Anchored and Vector3.zero or rig.root.AssemblyLinearVelocity)
+		local function set(part, cframe)
+			if not part.Parent then return end
+			part.CFrame = cframe * nudge
+			if withVelocity then
+				part.AssemblyLinearVelocity = still[part] and netlessUp or velocity
+				part.AssemblyAngularVelocity = Vector3.zero
+			end
+		end
+		for part, cframe in targets do set(part, cframe) end
+		for handle, data in extras do
+			local on = targets[rig.parts[data[1]]]
+			if on then set(handle, on * data[2]) end
+		end
+	end
+
+	maid(RunService.Heartbeat:Connect(function(dt)
+		if not alive then return end
+		if not (fake.Parent and new.root.Parent and character:IsDescendantOf(workspace)) then return stop(true) end
+		if sethiddenproperty then pcall(sethiddenproperty, me, "SimulationRadius", math.huge) end
+		local run = not UserInputService:GetFocusedTextBox()
+			and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl))
+		fakeHumanoid.WalkSpeed = run and CONFIG.RunSpeed or walkSpeed
+		advance(math.min(dt, 0.1))
+		draw(dt)
+		apply(true)
+	end))
+	-- some games (Just A Baseplate) keep setting your character back to the dead body, then the default controls
+	-- move that one. the copy gets the same input directly instead
+	local controls
+	pcall(function() controls = require(me.PlayerScripts.PlayerModule):GetControls() end)
+	RunService:BindToRenderStep("FightAnimationInput", Enum.RenderPriority.Input.Value + 1, function()
+		if not alive or me.Character == fake then return end
+		if workspace.CurrentCamera.CameraSubject ~= fakeHumanoid then workspace.CurrentCamera.CameraSubject = fakeHumanoid end
+		if not controls or UserInputService:GetFocusedTextBox() then return fakeHumanoid:Move(Vector3.zero) end
+		fakeHumanoid:Move(controls:GetMoveVector(), true)
+		local active = controls.activeController
+		fakeHumanoid.Jump = UserInputService:IsKeyDown(Enum.KeyCode.Space) or (active and active.GetIsJumping and active:GetIsJumping()) or false
+	end)
+	-- once more right before the frame is drawn, otherwise everything trails behind the camera
+	RunService:BindToRenderStep("FightAnimation", Enum.RenderPriority.Camera.Value - 1, function()
+		if not alive or not rig then return end
+		draw(0)
+		apply(false)
+	end)
+	maid(RunService.Stepped:Connect(function()
+		for part in targets do part.CanCollide = false end
+		for part in extras do part.CanCollide = false end
+	end))
+
+	-- reset / respawn = remove everything
+	local reset = maid(Instance.new("BindableEvent"))
+	maid(reset.Event:Connect(function() stop(true) end))
+	task.spawn(function()
+		for _ = 1, 20 do
+			if not alive or pcall(StarterGui.SetCore, StarterGui, "ResetButtonCallback", reset) then return end
+			task.wait(0.5)
+		end
+	end)
+	local armed = os.clock() + Players.RespawnTime + 3
+	maid(fakeHumanoid.Died:Connect(function() stop(true) end))
+	maid(me.CharacterAdded:Connect(function(other)
+		if other == fake or other == character then return end
+		if os.clock() > armed then return stop(false) end
+		task.defer(function() -- the game respawned us because of the reanimation itself: stay on the copy
+			if alive and fake.Parent then
+				me.Character = fake
+				workspace.CurrentCamera.CameraSubject = fakeHumanoid
+			end
+		end)
+	end))
+end
+
+---------------------------------------------------------------- tools
+local function giveTools()
+	local backpack = me:FindFirstChildOfClass("Backpack") or me:WaitForChild("Backpack", 5)
+	if not backpack then return end
+	local mouse = me:GetMouse()
+	for _, data in {{"Gun", "gun"}, {"Knife", "knife"}} do
+		local tool = maid(Instance.new("Tool"))
+		tool.Name = data[1]
+		tool.RequiresHandle = false
+		tool.CanBeDropped = false
+		tool.Equipped:Connect(function()
+			if scene then
+				task.defer(function() if rig then unequip() end end)
+				return
+			end
+			held, lastHeld = data[2], data[2]
+			play("draw")
+		end)
+		tool.Unequipped:Connect(function()
+			if held == data[2] then held = nil end
+		end)
+		tool.Activated:Connect(function()
+			if scene or held ~= data[2] then return end
+			if held == "knife" then
+				if clock - slashAt > 0.4 then
+					slashAt = clock
+					play("slash")
+				end
+			elseif clock - shootAt > 0.3 and hats.gun then
+				shootAt = clock
+				local from = targets[hats.gun] * GUN_MUZZLE
+				local offset = mouse.Hit.Position - from
+				if offset.Magnitude > 0.5 then
+					bulletFly = {from = from, direction = offset.Unit, distance = math.min(offset.Magnitude, 300), t = 0}
+				end
+				play("shot")
+			end
+		end)
+		tool.Parent = backpack
+	end
+end
+
+---------------------------------------------------------------- start
+local function meshId(handle)
+	local mesh = handle:FindFirstChildOfClass("SpecialMesh")
+	local id = mesh and mesh.MeshId or (handle:IsA("MeshPart") and handle.MeshId) or ""
+	return string.match(id, "%d+")
+end
+
+local function findHats(character)
+	local byMesh = {}
+	for _, accessory in character:GetChildren() do
+		local handle = accessory:IsA("Accoutrement") and accessory:FindFirstChild("Handle")
+		local id = handle and meshId(handle)
+		if id then
+			byMesh[id] = byMesh[id] or {}
+			table.insert(byMesh[id], handle)
+		end
+	end
+	local missing = {}
+	table.clear(hats)
+	for _, hat in HATS do
+		local found = {}
+		for _, handle in byMesh[hat.mesh] or {} do
+			if not hat.attachment or handle:FindFirstChild(hat.attachment) then table.insert(found, handle) end
+		end
+		for i = 1, hat.count or 1 do
+			local handle = found[i]
+			if handle then
+				hats[hat.count and hat.name .. i or hat.name] = handle
+			else
+				table.insert(missing, hat)
+			end
+		end
+	end
+	return missing
+end
+
+local function sendHats(list)
+	for first = 1, #list, CONFIG.HatsPerCommand do
+		if first > 1 then task.wait(CONFIG.HatDelay) end
+		if not alive then return end
+		local ids = {}
+		for i = first, math.min(first + CONFIG.HatsPerCommand - 1, #list) do
+			table.insert(ids, string.format("%d", list[i].id))
+		end
+		command("-gh " .. table.concat(ids, " "))
+	end
+end
+
+local api, loads = nil, 0
+local main
+function main()
+	loads += 1
+	local character = me.Character or me.CharacterAdded:Wait()
+	local humanoid = character:WaitForChild("Humanoid", 10)
+	if humanoid and humanoid.Health <= 0 then -- still dead from the last run (-pd), hats need a living character
+		respawn()
+		local started, retried = os.clock(), false
+		while alive and (me.Character == character or not me.Character) and os.clock() - started < 14 do
+			task.wait(0.1)
+			if not retried and os.clock() - started > 6 then
+				retried = true
+				command("-re")
+			end
+		end
+		character = me.Character
+		humanoid = character and character:WaitForChild("Humanoid", 10)
+		task.wait(1.5)
+	end
+	if not (humanoid and character:WaitForChild("Torso", 5)) then
+		notify("this needs a living R6 character")
+		return stop(false)
+	end
+
+	local missing = findHats(character)
+	for attempt = 1, 2 do
+		if #missing == 0 then break end
+		if attempt > 1 then task.wait(CONFIG.HatDelay) end
+		notify((attempt == 1 and "loading " or "retrying ") .. #missing .. " hats...")
+		sendHats(missing)
+		local started = os.clock()
+		repeat
+			task.wait(0.25)
+			if not alive then return end
+			missing = findHats(character)
+		until #missing == 0 or os.clock() - started > 8
+	end
+	for _, hat in missing do warn("[FightAnimation] missing hat: " .. hat.name .. " (" .. string.format("%d", hat.id) .. ")") end
+
+	-- take the exact offsets from the hats themselves
+	for name, data in WORN do
+		local handle = hats[name]
+		for _, attachment in handle and handle:GetChildren() or {} do
+			local point = attachment:IsA("Attachment") and POINT[attachment.Name]
+			if point then
+				data[1], data[2] = point[1], point[2] * attachment.CFrame:Inverse()
+				break
+			end
+		end
+	end
+
+	task.wait(CONFIG.AfterHats)
+	if not alive then return end
+	command("-pd")
+	reanimate(character)
+	task.wait(CONFIG.NetDelay)
+	if not alive then return end
+	command("-net")
+
+	-- now and then the server misses the death and keeps the hats: they would only move on your screen. load again
+	local lost = lostHats()
+	if lost > 0 then
+		task.wait(1)
+		if not alive then return end
+		lost = lostHats()
+	end
+	if lost > 0 and loads < 3 then
+		notify(lost .. " hats got stuck, loading again...")
+		stop(true)
+		alive = true
+		scene, frozen, corpse, fade, held, bulletFly = nil, nil, nil, nil, nil, nil
+		env.FightAnimationStop, env.FightAnimation = function() stop(true) end, api
+		return main()
+	elseif lost > 0 then
+		warn("[FightAnimation] " .. lost .. " hats are only moving on your screen, run the script again")
+	end
+	giveTools()
+
+	maid(UserInputService.InputBegan:Connect(function(input, typing)
+		if typing then return end
+		local index = CONFIG.Keys[input.KeyCode]
+		if index then
+			playScene(index)
+		end
+	end))
+	notify("loaded go kill el furry")
+end
+
+api = {
+	Play = playScene,
+	Stop = function() stopScene(false) end,
+	Freeze = function(t) frozen = t end, -- stand still at a scene time, nil = go on
+	Time = function() return scene and sceneTime, scene and scene.length end,
+	Debug = function() return hats, targets, rig end,
+}
+env.FightAnimation = api
+
+local ok, problem = xpcall(main, debug.traceback)
+if not ok then
+	warn("[FightAnimation] " .. tostring(problem))
+	stop(true)
+end
